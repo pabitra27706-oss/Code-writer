@@ -110,10 +110,10 @@
         width: 34px;
         min-width: 34px;
         padding-right: 8px;
-        font-size: 11px;
     }
 
-    .line-content { font-size: 12px; }
+    /* NOTE: no fixed .line-content font-size here any more — the
+       user's Font Size setting (--code-fs) must win on mobile too. */
 
     /* Download card mobile */
     .download-card {
@@ -159,10 +159,7 @@
         width: 28px;
         min-width: 28px;
         padding-right: 6px;
-        font-size: 10px;
     }
-
-    .line-content  { font-size: 11.5px; }
 
     .mobile-header { padding: 0 10px; }
 
@@ -188,8 +185,6 @@
 
 /* ---------- Very small (< 380px) ---------- */
 @media screen and (max-width: 380px) {
-    .line-content  { font-size: 11px; }
-
     .mobile-header-logo span.logo-text-full { display: none; }
 }
 
@@ -216,14 +211,19 @@
 @media screen and (max-width: 768px) {
     .app-container.fullscreen .mobile-header { display: none !important; }
     .app-container.fullscreen .editor-body {
-        height: calc(100vh - 94px) !important;
+        /* titlebar 34 + tabs 32 + breadcrumb 24 + statusbar 24 */
+        height: calc(100vh - 114px) !important;
         max-height: none !important;
     }
-    .app-container.fullscreen .line-content { font-size: 11px; }
+
+    /* Activity rail eats too much of a phone-width editor; VS Code
+       hides it on narrow layouts too. (Recordings still show it.) */
+    .editor-activitybar { display: none; }
+
+    .editor-breadcrumb { height: 22px; font-size: 11px; padding: 0 10px; }
     .app-container.fullscreen .line-number {
         width: 26px;
         min-width: 26px;
-        font-size: 9.5px;
         padding-right: 5px;
     }
 }

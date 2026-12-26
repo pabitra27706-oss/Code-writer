@@ -132,7 +132,9 @@
 /* Mobile */
 @media screen and (max-width: 640px) {
     #toastContainer {
-        bottom: 16px;
+        /* Above the fixed bottom mobile header (56px), which the
+           toasts previously rendered on top of. */
+        bottom: calc(var(--panel-header-h, 56px) + env(safe-area-inset-bottom, 0px) + 10px);
         right: 12px;
         left: 12px;
         max-width: unset;

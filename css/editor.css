@@ -6,18 +6,33 @@
 
 /* ---------- Editor Window ---------- */
 .editor-window {
+    /* Font-size variants set these (see bottom of file); the recorder
+       canvas uses the same scale table — keep them in step. */
+    --code-fs: 13px;
+    --code-lh: 22px;
+    --ln-fs:   12.5px;
+
     width: 100%;
     max-width: 820px;
     background: var(--editor-bg, #1a1b26);
     border-radius: var(--radius-lg);
     border: 1px solid var(--editor-border, #101014);
     overflow: hidden;
+    /* Layered, soft depth + a faint top highlight (like a real
+       window edge catching light) instead of one flat heavy shadow. */
     box-shadow:
-        0 4px 6px rgba(0,0,0,0.3),
-        0 12px 40px rgba(0,0,0,0.45);
+        inset 0 1px 0 rgba(255,255,255,0.05),
+        0 1px 3px rgba(0,0,0,0.35),
+        0 8px 24px rgba(0,0,0,0.35),
+        0 24px 64px rgba(0,0,0,0.45);
     display: flex;
     flex-direction: column;
     transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.editor-window ::selection {
+    background: rgba(88,166,255,0.35);
+    background: color-mix(in srgb, var(--editor-cursor, #c0caf5) 32%, transparent);
 }
 
 /* ---------- Title Bar ---------- */
@@ -44,8 +59,13 @@
     width: 12px;
     height: 12px;
     border-radius: 50%;
-    transition: opacity 0.15s;
+    /* Subtle top light so the dots read as glassy buttons, not flat stickers */
+    box-shadow: inset 0 1px 1px rgba(255,255,255,0.35), inset 0 -1px 1px rgba(0,0,0,0.25);
+    transition: opacity 0.15s ease, filter 0.15s ease;
+    filter: saturate(0.85);
 }
+
+.editor-titlebar:hover .dot { filter: saturate(1); }
 
 .dot-red    { background: #f85149; }
 .dot-yellow { background: #d29922; }
@@ -70,6 +90,81 @@
     color: var(--editor-linenum, #484f58);
     cursor: default;
     opacity: 0.5;
+}
+
+/* ---------- Workarea: activity bar + tabs + breadcrumb + main ---------- */
+.editor-workarea {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.editor-center {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.editor-activitybar {
+    width: 48px;
+    flex-shrink: 0;
+    background: var(--editor-bar, #16161e);
+    border-right: 1px solid var(--editor-border, #101014);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 6px;
+    user-select: none;
+}
+
+.activity-btn {
+    width: 48px;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--editor-linenum, #484f58);
+    position: relative;
+    transition: color 0.15s ease;
+}
+
+.activity-btn:hover { color: var(--editor-text, #a9b1d6); }
+
+.activity-btn.active { color: var(--editor-text, #a9b1d6); }
+
+.activity-btn.active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 2px;
+    background: var(--editor-text, #a9b1d6);
+}
+
+.activity-spacer { flex: 1; }
+
+.editor-breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0 14px;
+    background: var(--editor-bg, #1a1b26);
+    color: var(--editor-linenum, #484f58);
+    font-size: 12px;
+    user-select: none;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.editor-breadcrumb .breadcrumb-sep { opacity: 0.7; }
+
+.editor-breadcrumb .breadcrumb-symbol {
+    color: var(--editor-linenum-active, #c0caf5);
 }
 
 /* ---------- Tab Bar ---------- */
@@ -98,7 +193,7 @@
     border-right: 1px solid var(--editor-border, #101014);
     white-space: nowrap;
     user-select: none;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease;
     position: relative;
 }
 
@@ -133,7 +228,20 @@
     transition: opacity 0.15s;
 }
 
+.tab:hover {
+    color: var(--editor-text, #a9b1d6);
+}
+
 .tab:hover .tab-close { opacity: 1; }
+
+/* VS Code shows the close affordance on the active tab too */
+.tab.active .tab-close { opacity: 0.65; }
+.tab.active .tab-close:hover { opacity: 1; }
+
+.tab-close:hover {
+    background: rgba(255,255,255,0.12);
+    border-radius: 3px;
+}
 
 /* ---------- Editor Main ---------- */
 .editor-main {
@@ -154,17 +262,20 @@
     transition: background 0.25s ease, max-height 0.3s ease;
 }
 
-.editor-body::-webkit-scrollbar { width: 10px; }
+.editor-body { scrollbar-width: thin; scrollbar-color: var(--editor-scroll-thumb, rgba(255,255,255,0.10)) transparent; }
+.editor-body::-webkit-scrollbar { width: 8px; }
 .editor-body::-webkit-scrollbar-track {
-    background: var(--editor-bg, #1a1b26);
+    background: transparent;
 }
 .editor-body::-webkit-scrollbar-thumb {
     background: var(--editor-scroll-thumb, rgba(255,255,255,0.10));
-    border-radius: 5px;
-    border: 2px solid var(--editor-bg, #1a1b26);
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
 }
 .editor-body::-webkit-scrollbar-thumb:hover {
     background: rgba(255,255,255,0.18);
+    background-clip: padding-box;
 }
 
 /* ---------- Minimap ---------- */
@@ -195,17 +306,16 @@
 .code-line {
     display: flex;
     align-items: flex-start;
-    min-height: 22px;
-    line-height: 22px;
+    min-height: var(--code-lh, 22px);
+    line-height: var(--code-lh, 22px);
     padding: 0 14px 0 0;
-    transition: background 0.1s ease;
+    transition: background 0.12s ease;
     position: relative;
 }
 
-.code-line:hover {
-    background: var(--editor-curline, rgba(255,255,255,0.03));
-}
-
+/* Only the active line is tinted: a mouse-hover tint under a static
+   preview changes the "current line" the viewer sees, which reads
+   wrong in a screen recording. */
 .code-line.active-line {
     background: var(--editor-curline, rgba(255,255,255,0.04));
 }
@@ -218,15 +328,15 @@
     text-align: right;
     padding-right: 14px;
     font-family: var(--font-code);
-    font-size: 12.5px;
+    font-size: var(--ln-fs, 12.5px);
+    font-variant-numeric: tabular-nums;
     color: var(--editor-linenum, #363b54);
     user-select: none;
     flex-shrink: 0;
-    line-height: 22px;
+    line-height: var(--code-lh, 22px);
     transition: color 0.25s ease;
 }
 
-.code-line:hover .line-number,
 .code-line.active-line .line-number {
     color: var(--editor-linenum-active, #c0caf5);
 }
@@ -235,12 +345,17 @@
 .line-content {
     flex: 1;
     font-family: var(--font-code);
-    font-size: 13px;
+    font-size: var(--code-fs, 13px);
     color: var(--editor-text, #a9b1d6);
     white-space: pre-wrap;
     word-break: break-word;
-    line-height: 22px;
-    min-height: 22px;
+    /* No ligatures while typing: forming a ligature (`=>`, `==`, `!=`)
+       mid-animation changes glyph widths and makes the text visibly
+       "jump". VS Code ships ligatures off by default for this reason. */
+    font-feature-settings: "liga" 0, "calt" 0;
+    letter-spacing: 0;
+    line-height: var(--code-lh, 22px);
+    min-height: var(--code-lh, 22px);
     transition: color 0.25s ease;
     position: relative;
 }
@@ -255,16 +370,34 @@
     letter-spacing: 0;
 }
 
-/* ---------- Cursor ---------- */
+/* ---------- Cursor ----------
+   Line style is a real 2px bar overlaying the character boundary
+   (the old '|' glyph rendered curved/thick in several fonts and
+   took a full character cell, pushing the ghost text one cell right
+   of where the recorder draws it). Negative right margin = zero
+   advance, like VS Code. */
 .cursor {
     color: var(--editor-cursor, #c0caf5);
-    font-weight: 400;
-    animation: none;
-    display: inline;
+    display: inline-block;
+    line-height: 1;
+    vertical-align: baseline;
+}
+
+.cursor-line {
+    /* Above the following ghost text (zero-advance overlap) */
+    position: relative;
+    z-index: 1;
+    width: 2px;
+    width: max(2px, 0.13em);
+    height: 1.18em;
+    margin-right: -2px;
+    margin-right: calc(max(2px, 0.13em) * -1);
+    background: var(--editor-cursor, #c0caf5);
+    box-shadow: 0 0 6px rgba(0,0,0,0.25);
 }
 
 .cursor.blink {
-    animation: cursorBlink 1s step-end infinite;
+    animation: cursorBlink 1.06s step-end infinite;
 }
 
 @keyframes cursorBlink {
@@ -296,30 +429,34 @@
 }
 
 .status-item     { white-space: nowrap; }
+
+/* VS Code remote-window indicator: accent block, far left */
+.status-remote {
+    display: inline-flex;
+    align-items: center;
+    align-self: stretch;
+    margin-left: -12px;
+    padding: 0 9px;
+    background: var(--tab-accent, #58a6ff);
+    color: var(--editor-bg, #1a1b26);
+    font-weight: 700;
+    font-size: 10px;
+    letter-spacing: 0.5px;
+}
 .status-branch   { display: flex; align-items: center; gap: 4px; }
 .status-branch svg { opacity: 0.6; }
 
-/* ---------- Font Size Variants ---------- */
-.font-size-small .line-content,
-.font-size-small .line-number  { font-size: 11px; }
-
-.font-size-medium .line-content { font-size: 13px; }
-.font-size-medium .line-number  { font-size: 12.5px; }
-
-.font-size-large .line-content  { font-size: 15px; }
-.font-size-large .line-number   { font-size: 14px; }
-.font-size-large .code-line,
-.font-size-large .line-number,
-.font-size-large .line-content  { min-height: 26px; line-height: 26px; }
-
-.font-size-xlarge .line-content { font-size: 17px; }
-.font-size-xlarge .line-number  { font-size: 16px; }
-.font-size-xlarge .code-line,
-.font-size-xlarge .line-number,
-.font-size-xlarge .line-content { min-height: 30px; line-height: 30px; }
-/* ---------- Ghost / Suggestion Text ---------- */
-.suggestion-ghost {
-    opacity: 0.35;
-    pointer-events: none;
-    user-select: none;
-}
+/* ---------- Font Size Variants ----------
+   Set the variables consumed by .line-content/.line-number/.code-line.
+   Because these are custom properties set on the editor window, they
+   win at every breakpoint — the old fixed `font-size` rules in
+   responsive.css could silently override the user's choice on
+   mobile/tablet. Ratios (÷13px medium) match the recorder canvas
+   scales XSMALL .77 / SMALL .85 / MEDIUM 1 / LARGE 1.25 / XLARGE 1.5 /
+   XXLARGE 1.85: 10/13=.77, 11/13=.85, 16/13≈1.23, 20/13≈1.54, 24/13≈1.85. */
+.font-size-xsmall  { --code-fs: 10px; --code-lh: 17px; --ln-fs: 9.5px; }
+.font-size-small   { --code-fs: 11px; --code-lh: 19px; --ln-fs: 10.5px; }
+.font-size-medium  { --code-fs: 13px; --code-lh: 22px; --ln-fs: 12.5px; }
+.font-size-large   { --code-fs: 16px; --code-lh: 26px; --ln-fs: 15px; }
+.font-size-xlarge  { --code-fs: 20px; --code-lh: 32px; --ln-fs: 18px; }
+.font-size-xxlarge { --code-fs: 24px; --code-lh: 38px; --ln-fs: 21px; }

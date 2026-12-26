@@ -47,17 +47,22 @@ No installation. No backend. Runs entirely in the browser.
   - One Dark Pro
   - Catppuccin Mocha
 - **Syntax highlighting** for 30+ languages via highlight.js
-- **4 font sizes** — Small, Medium, Large, XL
-- **3 cursor styles** — Line `|`, Block `█`, Underline `_`
-- **Minimap** — scrollable code overview panel
+- **6 font sizes** — X-Small, Small, Medium, Large, X-Large, XX-Large
+  (identical scale in the preview *and* the recording canvas)
+- **3 cursor styles** — Line, Block, Underline
+- **VS Code chrome** — activity bar, breadcrumbs (file › symbol),
+  remote-window status indicator, tabs, status bar, minimap
 - **SVG file icons** — per-language tab icons
 - **Fullscreen mode** — distraction-free preview
 
 ### 🎥 Recording
 - Records the live canvas animation
 - Output formats: **MP4 (H.264)** and **WebM (VP9)**
-- Quality presets: **720p, 1080p, 1440p, 4K**
-- Aspect ratios: **16:9, 9:16, 1:1, 4:3**
+- Quality presets: **720p, 1080p, 2K, 4K**
+- Aspect ratios: **9:16, 19.5:9, 4:5, 2:3, 3:4, 1:1, 3:2, 4:3, 16:10, 16:9, 21:9**
+- **Typing sound in the video** — enable Sound before recording
+- **PNG frame export** — save the finished frame (thumbnail / README still)
+- **Your code auto-saves** — settings and code persist across reloads
 - **Watermark** — custom text with position and opacity control
 - **End buffer** — hold on the final frame before cutting
 - Preview video before downloading
@@ -116,18 +121,22 @@ codetype-studio/
 │
 ├── js/
 │   ├── app.js                 # Main controller — all UI wiring
-│   ├── typing-engine.js       # Animation core — timing, humanize, typos
+│   ├── typing-engine.js       # Animation core — timing, humanize, typos, sound
 │   ├── highlight-parser.js    # Code tokenizer — progressive char reveal
 │   ├── editor-ui.js           # Editor DOM — lines, cursor, themes, minimap
-│   ├── theme-engine.js        # Theme CSS variable applicator
-│   ├── recorder.js            # Canvas → MP4/WebM video recorder
+│   ├── themes.js              # Theme definitions + canvas colour engine
+│   ├── recorder.js            # Canvas → MP4/WebM video recorder (+ audio mux)
 │   └── toast.js               # Notification + confirm dialog system
 │
 ├── css/
-│   ├── main.css               # App layout, controls, mobile
+│   ├── style.css              # App layout, controls, mobile
 │   ├── editor.css             # VS Code-style editor styles
+│   ├── responsive.css         # Tablet/mobile breakpoints
+│   ├── toast.css              # Toast + dialog styles
 │   └── themes.css             # All 8 theme CSS variable definitions
 │
+├── sw.js                      # PWA service worker (bump CACHE_VERSION per deploy!)
+├── manifest.json              # PWA manifest
 └── README.md
 ```
 

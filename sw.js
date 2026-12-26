@@ -4,7 +4,11 @@
    Network-first for external resources
    ============================================= */
 
-const CACHE_VERSION = 'codetype-v2.1.3';
+// IMPORTANT: bump this string on EVERY deploy that changes a static
+// asset. The fetch handler below is cache-first for same-origin files,
+// so without a bump returning users keep running the old JS/CSS
+// indefinitely (this version sat at v2.1.3 across multiple changes).
+const CACHE_VERSION = 'codetype-v2.3.4';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -38,11 +42,9 @@ const EXTERNAL_RESOURCES = [
 // INSTALL — cache static assets
 // ============================================================
 self.addEventListener('install', (event) => {
-  console.log('[SW] Installing service worker...');
   
   event.waitUntil(
     caches.open(STATIC_CACHE).then((cache) => {
-      console.log('[SW] Caching static assets');
       return cache.addAll(STATIC_ASSETS);
     }).then(() => {
       // Force activate immediately
@@ -57,14 +59,12 @@ self.addEventListener('install', (event) => {
 // ACTIVATE — cleanup old caches
 // ============================================================
 self.addEventListener('activate', (event) => {
-  console.log('[SW] Activating service worker...');
   
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
           if (cacheName !== STATIC_CACHE && cacheName !== RUNTIME_CACHE) {
-            console.log('[SW] Deleting old cache:', cacheName);
             return caches.delete(cacheName);
           }
         })
@@ -88,9 +88,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   
-  // Cache-first strategy for static assets
-  if (STATIC_ASSETS.some(asset => request.url.includes(asset))) {
+  // Cache-first strategy for static assets.
+  // Match by pathname: the old `url.includes(asset)` test matched
+  // EVERY same-origin URL because the asset './' is a substring of
+  // all of them — navigations and API calls were cache-first too.
+  const path = url.pathname;
+  const isStatic = STATIC_ASSETS.some(asset => {
+    const assetPath = new URL(asset, self.location.href).pathname;
+    return path === assetPath || (assetPath.endsWith('/') && path === assetPath + 'index.html');
+  });
+  if (isStatic) {
     event.respondWith(cacheFirst(request, STATIC_CACHE));
+    return;
+  }
+
+  // Navigations: network-first so a new deploy is picked up promptly.
+  if (request.mode === 'navigate') {
+    event.respondWith(networkFirst(request, STATIC_CACHE));
     return;
   }
   
@@ -115,7 +129,6 @@ self.addEventListener('fetch', (event) => {
 async function cacheFirst(request, cacheName) {
   const cached = await caches.match(request);
   if (cached) {
-    console.log('[SW] Serving from cache:', request.url);
     return cached;
   }
   
@@ -144,7 +157,6 @@ async function networkFirst(request, cacheName) {
   } catch (err) {
     const cached = await caches.match(request);
     if (cached) {
-      console.log('[SW] Network failed, serving from cache:', request.url);
       return cached;
     }
     return new Response('Offline', { status: 503 });

@@ -92,6 +92,7 @@
     const btnDl              = $d('btnDownload');
     const btnCopyLink        = $d('btnCopyLink');
     const btnCloseDl         = $d('btnCloseOverlay');
+    const btnPng             = $d('btnPng');
     const dlSize             = $d('downloadSize');
     const dlDur              = $d('downloadDuration');
     const dlRes              = $d('downloadResolution');
@@ -447,6 +448,7 @@
                 if ($d('mobileFontSizeSelect'))
                     $d('mobileFontSizeSelect').value = fontSizeSelect.value;
                 EditorUI.setFontSize(fontSizeSelect.value);
+                Recorder.setFontSize(fontSizeSelect.value); // canvas too
                 saveSettings();
             });
         }
@@ -680,6 +682,7 @@
             mFont.addEventListener('change', () => {
                 if (fontSizeSelect) fontSizeSelect.value = mFont.value;
                 EditorUI.setFontSize(mFont.value);
+                Recorder.setFontSize(mFont.value); // canvas too
                 saveSettings();
             });
         }
@@ -762,7 +765,9 @@
 
             settingsDrawer.addEventListener('touchmove', (e) => {
                 const dy = e.touches[0].clientY - touchStartY;
-                if (dy > 60) closeDrawer();
+                // Only when the drawer is scrolled to the top —
+                // otherwise scrolling the list downward closed it.
+                if (dy > 60 && settingsDrawer.scrollTop <= 0) closeDrawer();
             }, { passive: true });
         }
     }
@@ -776,6 +781,7 @@
         }
         if (btnDl)       btnDl.addEventListener('click',       downloadVideo);
         if (btnCloseDl)  btnCloseDl.addEventListener('click',  closeDlOverlay);
+        if (btnPng)      btnPng.addEventListener('click',      downloadPNG);
         if (btnCopyLink) btnCopyLink.addEventListener('click', copyShareLink);
 
         setupKeyboardShortcuts();
@@ -895,12 +901,18 @@
 
             if (e.key === 'Escape') {
                 if (drawerOpen)              { closeDrawer(); return; }
+                if (dlOverlay && dlOverlay.classList.contains('active')) { closeDlOverlay(); return; }
                 if (EditorUI.isFullscreen()) { EditorUI.exitFullscreen(); return; }
                 onReset();
                 return;
             }
 
             if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+
+            // Space on a focused button activates it natively (the
+            // click fires on keyup). Handling Space here as well
+            // double-toggled Play/Pause once the button had focus.
+            if (e.key === ' ' && tag === 'BUTTON') return;
 
             if (e.ctrlKey || e.metaKey) {
                 switch (e.key.toLowerCase()) {
@@ -947,6 +959,8 @@
         if (mobileSpeedHint)   mobileSpeedHint.textContent    = getSpeedHint(newVal);
 
         TypingEngine.configure({ speed: newVal });
+        updateCodeMeta();
+        saveSettings();
         Toast.info(`Speed: ${newVal} chars/sec`, '', 1000);
     }
 
@@ -983,6 +997,7 @@
             EditorUI.setFileName(file.name);
 
             updateCodeMeta();
+            saveSettings(); // imported code must survive a reload too
             Toast.success(`Imported: ${file.name}`, '', 2500);
         };
 
@@ -1000,6 +1015,7 @@
             if (codeInput)       codeInput.value       = '';
             if (mobileCodeInput) mobileCodeInput.value = '';
             updateCodeMeta();
+            saveSettings(); // otherwise the cleared code resurrects on reload
             Toast.success('Code cleared');
         }
     }
@@ -1053,6 +1069,7 @@
     // ============================================================
     function onPlay() {
         if (isRecordMode) return;
+        TypingEngine.unlockAudio(); // inside the click gesture
 
         const st = TypingEngine.getState();
 
@@ -1093,6 +1110,7 @@
             stopRecEarly();
             return;
         }
+        TypingEngine.unlockAudio(); // inside the click gesture
 
         if (!Recorder.isSupported()) {
             Toast.error('Recording not supported in this browser.');
@@ -1158,9 +1176,25 @@
             }
         }
 
+        // Typing sound → into the video. The engine's clicks are routed
+        // to a MediaStreamDestination; the Recorder muxes that track
+        // with the canvas video track. Set it up BEFORE startRecording
+        // (it assembles the combined stream) and tear it down when the
+        // recording finishes (finishRec/stopRecEarly) or fails here.
+        if (s.sound) {
+            const audioStream = TypingEngine.startRecordingAudio();
+            Recorder.setAudioTrack(
+                audioStream ? audioStream.getAudioTracks()[0] : null
+            );
+        } else {
+            Recorder.setAudioTrack(null);
+        }
+
         try {
             await Recorder.startRecording();
         } catch (err) {
+            TypingEngine.stopRecordingAudio();
+            Recorder.setAudioTrack(null);
             Toast.error('Recording failed: ' + err.message, 'Error', 6000);
             isRecordMode = false;
             showEditor();
@@ -1184,6 +1218,8 @@
         }
 
         const blob = await Recorder.stopRecording();
+        TypingEngine.stopRecordingAudio();
+        Recorder.setAudioTrack(null);
         isRecordMode = false;
         hideRecUI();
         setRecBtn('rec');
@@ -1199,10 +1235,20 @@
     }
 
     async function stopRecEarly() {
+        // Capture the position BEFORE stop() zeroes it, so the
+        // in-progress line can be flushed into the (previously
+        // skipped) DOM editor when we switch back to it.
+        const st = TypingEngine.getState();
         TypingEngine.stop();
         isAnimating = false;
+        if (parsedData && st.currentLine < parsedData.lines.length) {
+            renderLine(st.currentLine, st.currentChar, '');
+            EditorUI.updateCursor(st.currentLine + 1, st.currentChar + 1);
+        }
 
         const blob = await Recorder.stopRecording();
+        TypingEngine.stopRecordingAudio();
+        Recorder.setAudioTrack(null);
         isRecordMode = false;
         hideRecUI();
         setRecBtn('rec');
@@ -1259,7 +1305,11 @@
             newlineDelay:   nlDelay,
             humanize:       humanize,
             mistakeEnabled: mistake,
-            soundEnabled:   withRec ? false : sound,
+            // Sound stays ON while recording: TypingEngine routes the
+            // clicks to a MediaStreamDestination (see startRec) that
+            // the Recorder muxes into the video. This used to be forced
+            // false here, which is why recordings had no typing sound.
+            soundEnabled:   sound,
 
             onStart: () => {
                 isAnimating = true;
@@ -1269,25 +1319,33 @@
             },
 
             onTick: (li, cc, rev, tot, meta, suggestion) => {
+                pct(rev, tot);
+
+                if (withRec) {
+                    // RECORDING: the canvas is the only visible
+                    // surface (the DOM editor is display:none).
+                    // Rendering the hidden editor on every tick —
+                    // buildPartialLine + innerHTML + layout reads —
+                    // stole main-thread time from the typing timers
+                    // and the canvas render loop, so recorded typing
+                    // lurched even though preview typing was smooth.
+                    // Completed lines still render below via
+                    // onLineComplete; stopRecEarly/onComplete flush
+                    // the in-progress line when we return to the editor.
+                    Recorder.updateState(li, cc, rev, tot);
+                    return;
+                }
+
                 if (meta && meta.isMistake) {
                     renderLineWithExtra(li, cc - 1, meta.wrongChar);
                 } else {
                     renderLine(li, cc, suggestion || '');
                 }
 
-                pct(rev, tot);
                 EditorUI.updateCursor(li + 1, cc + 1);
-
-                if (!withRec) {
-                    EditorUI.scrollIfNeeded();
-                    if (cc === 0) EditorUI.updateEditorHeight();
-                }
-
+                EditorUI.scrollIfNeeded();
+                if (cc === 0) EditorUI.updateEditorHeight();
                 if (minimap) EditorUI.updateMinimap(parsedData, li);
-
-                if (isRecordMode) {
-                    Recorder.updateState(li, cc, rev, tot);
-                }
             },
 
             onLineComplete: (li) => {
@@ -1297,6 +1355,12 @@
                     HighlightParser.buildFullLine(line.tokens),
                     false
                 );
+                // VS Code breadcrumb: update the symbol crumb when a
+                // declaration line completes (mirrors recorder logic).
+                const text = HighlightParser.getLineText(line.tokens);
+                const sym = text.match(/(?:function|class|def|fn|func|interface|enum|type)\s+([A-Za-z_$][\w$]*)/)
+                    || text.match(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
+                if (sym) EditorUI.setBreadcrumbSymbol(sym[1]);
             },
 
             onComplete: async () => {
@@ -1374,7 +1438,9 @@
         const base = HighlightParser.buildPartialLine(parsedData.lines[li].tokens, cc);
         EditorUI.setLineHTML(
             num,
-            base + `<span style="color:var(--accent-red);opacity:0.75">${extraChar}</span>`,
+            // Escape: the wrong char can be a fallback correct char such
+            // as '<', which would otherwise be injected as raw HTML.
+            base + `<span style="color:var(--accent-red);opacity:0.75">${HighlightParser.escapeHtml(extraChar)}</span>`,
             true
         );
     }
@@ -1460,8 +1526,10 @@
         if (!recBlob) return;
         const cfg  = Recorder.getConfig();
         const ext  = cfg.format === 'mp4' ? 'mp4' : 'webm';
-        const name = (fileNameInput ? fileNameInput.value : 'codetype')
-            .replace(/\.[^.]+$/, '');
+        const name = ((fileNameInput ? fileNameInput.value : 'codetype')
+            .replace(/\.[^.]+$/, '')
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .trim()) || 'codetype';
         const url  = recUrl || URL.createObjectURL(recBlob);
         const a    = document.createElement('a');
         a.href     = url;
@@ -1472,11 +1540,70 @@
         Toast.success('Download started! 📥', '', 2000);
     }
 
+    // Save the recording's final frame as a PNG (thumbnail / README
+    // still). Uses the Recorder's current state, i.e. the finished
+    // animation at the moment the download overlay is showing.
+    function downloadPNG() {
+        Recorder.capturePNG().then(blob => {
+            if (!blob) { Toast.error('Could not capture frame.'); return; }
+            const name = ((fileNameInput ? fileNameInput.value : 'codetype')
+                .replace(/\.[^.]+$/, '')
+                .replace(/[\\/:*?"<>|]/g, '_')
+                .trim()) || 'codetype';
+            const cfg = Recorder.getConfig();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${name}_${cfg.quality}_${cfg.aspect}.png`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            Toast.success('PNG frame saved! 🖼️', '', 2000);
+        }).catch(() => Toast.error('Could not capture frame.'));
+    }
+
+    // --- Share-link codec -------------------------------------------------
+    // Old format used deprecated escape()/unescape() around btoa/atob and
+    // truncated at 2000 UTF-16 code units — splitting a surrogate pair
+    // made encodeURIComponent throw, so the link silently failed for
+    // emoji-heavy code. New format: UTF-8 bytes → base64url (URL-safe,
+    // no padding). Decoding falls back to the old format for old links.
+    function encodeShareCode(str) {
+        const bytes = new TextEncoder().encode(str);
+        let bin = '';
+        const CHUNK = 0x8000; // avoid argument-limit on huge strings
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+        }
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodeShareCode(s) {
+        const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        try {
+            const bin = atob(padded);
+            const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+            return new TextDecoder().decode(bytes);
+        } catch (e) {
+            // Legacy escape()-based link.
+            return decodeURIComponent(escape(atob(s)));
+        }
+    }
+
     function copyShareLink() {
         try {
-            const code = codeInput ? codeInput.value : '';
+            let code = codeInput ? codeInput.value : '';
+            // Keep URLs sane, but truncate on a code-point boundary so
+            // we never split a surrogate pair.
+            let truncated = false;
+            if (code.length > 8000) {
+                code = Array.from(code).slice(0, 8000).join('');
+                truncated = true;
+            }
             const state = {
-                c: btoa(unescape(encodeURIComponent(code.substring(0, 2000)))),
+                c: encodeShareCode(code),
                 l: languageSelect ? languageSelect.value : 'javascript',
                 f: fileNameInput  ? fileNameInput.value  : 'index.js',
                 s: speedSlider    ? speedSlider.value    : '40',
@@ -1485,7 +1612,7 @@
             const params = new URLSearchParams(state);
             const url    = `${location.origin}${location.pathname}?${params}`;
             navigator.clipboard.writeText(url).then(() => {
-                Toast.show('Link copied! 🔗', 'copy', 2500);
+                Toast.show(truncated ? 'Link copied (code truncated to fit) 🔗' : 'Link copied! 🔗', 'copy', 2500);
             }).catch(() => Toast.info('URL: ' + url, '', 8000));
         } catch (e) {
             Toast.error('Could not generate link.');
@@ -1499,6 +1626,7 @@
         try {
             const s = getCurrentSettings();
             const currentSettings = {
+                code:       s.code,
                 language:   s.lang,
                 fileName:   s.fn,
                 speed:      s.speed,
@@ -1529,36 +1657,39 @@
                 // change. Explicit handle edits can still save an empty string.
                 const raw = localStorage.getItem(STORAGE_KEY);
                 const previous = raw ? JSON.parse(raw) : {};
-                settings = Object.assign({}, currentSettings, previous, partialChanges);
+                // The code being typed right now always wins over the
+                // previously saved copy (a recording-control save must
+                // not resurrect stale code from storage).
+                settings = Object.assign({}, currentSettings, previous, partialChanges, { code: currentSettings.code });
             }
 
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+            } catch (e) {
+                // Code alone can exceed the ~5 MB quota: retry without
+                // it so the settings themselves still persist.
+                const { code, ...rest } = settings;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(rest));
+            }
         } catch (e) { /* storage full or invalid saved data */ }
     }
 
     function loadSettings() {
         try {
-            const params = new URLSearchParams(location.search);
-            if (params.has('c')) {
-                try {
-                    const code = decodeURIComponent(escape(atob(params.get('c'))));
-                    if (codeInput)       codeInput.value       = code;
-                    if (mobileCodeInput) mobileCodeInput.value = code;
-                    if (params.has('l') && languageSelect)
-                        languageSelect.value = params.get('l');
-                    if (params.has('f') && fileNameInput)
-                        fileNameInput.value = params.get('f');
-                    if (params.has('s') && speedSlider)
-                        speedSlider.value = params.get('s');
-                    if (params.has('t') && themeSelect)
-                        themeSelect.value = params.get('t');
-                    Toast.info('Loaded from shared link', '', 2500);
-                } catch (e) { /* bad params */ }
-            }
-
+            // Saved state first: settings AND the code itself (the
+            // code was previously never persisted, so a reload came
+            // back to an empty editor). A shared link is applied
+            // afterwards, below, so it wins over saved state —
+            // previously storage was loaded last and silently
+            // clobbered the link's code/language/speed/theme.
             const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return;
+            if (raw) {
             const s = JSON.parse(raw);
+
+            if (typeof s.code === 'string') {
+                if (codeInput)       codeInput.value       = s.code;
+                if (mobileCodeInput) mobileCodeInput.value = s.code;
+            }
 
             if (s.language  && languageSelect)   languageSelect.value   = s.language;
             if (s.fileName !== undefined && fileNameInput)
@@ -1601,10 +1732,35 @@
 
             if (s.background === 'custom-color' && customBgGroup)
                 customBgGroup.style.display = 'flex';
+            }
 
         } catch (e) {
             localStorage.removeItem(STORAGE_KEY);
         }
+
+        // Shared-link state overrides saved state (and is NOT saved
+        // back, so opening a link doesn't overwrite your settings).
+        try {
+            const params = new URLSearchParams(location.search);
+            if (params.has('c')) {
+                const code = decodeShareCode(params.get('c'));
+                if (codeInput)       codeInput.value       = code;
+                if (mobileCodeInput) mobileCodeInput.value = code;
+                const selHas = (sel, v) => !!sel && Array.from(sel.options).some(o => o.value === v);
+                if (params.has('l') && selHas(languageSelect, params.get('l')))
+                    languageSelect.value = params.get('l');
+                if (params.has('f') && fileNameInput)
+                    fileNameInput.value = params.get('f');
+                if (params.has('s') && speedSlider) {
+                    const sp = parseInt(params.get('s'), 10);
+                    if (Number.isFinite(sp))
+                        speedSlider.value = Math.max(1, Math.min(200, sp));
+                }
+                if (params.has('t') && selHas(themeSelect, params.get('t')))
+                    themeSelect.value = params.get('t');
+                Toast.info('Loaded from shared link', '', 2500);
+            }
+        } catch (e) { /* bad params — saved state above still applies */ }
     }
 
     // ============================================================
@@ -1692,7 +1848,16 @@
         const chars   = code.length;
         const lines   = code ? code.split('\n').length : 0;
         const spd     = parseInt(speedSlider ? speedSlider.value : '40', 10) || 40;
-        const est     = Math.round(chars / spd);
+        // Include the per-line pauses, otherwise "~Xs" badly
+        // underestimates many-line snippets at the default 300 ms.
+        // (The typing engine now holds the chosen speed exactly
+        // on top of these pauses — see js/typing-engine.js.)
+        const nlMs    = parseInt(nlSlider ? nlSlider.value : '300', 10) || 0;
+        // Typo corrections also take real time (~3.2% of chars,
+        // ~0.42 s each) when "Human Mistakes" + Humanize are on.
+        const mistakesOn = (mistakeToggle && mistakeToggle.checked);
+        const mistakeSec = mistakesOn ? chars * 0.032 * 0.42 : 0;
+        const est     = Math.round(chars / spd + Math.max(0, lines - 1) * (nlMs / 1000) + mistakeSec);
         const timeStr = est < 60
             ? `~${est}s`
             : `~${Math.floor(est / 60)}m ${est % 60}s`;

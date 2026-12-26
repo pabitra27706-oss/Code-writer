@@ -122,6 +122,8 @@ const HighlightParser = (function () {
                     const decoded = decodeEntity(entity);
                     if (decoded === '\n') {
                         tokens.push({ type: 'newline' });
+                    } else if (decoded === '\t') {
+                        pushTextToken(tokens, '\t');
                     } else {
                         // Store decoded char but raw entity for HTML rebuild
                         tokens.push({ type: 'text', char: decoded, raw: entity });
@@ -143,13 +145,35 @@ const HighlightParser = (function () {
                 i++;
 
             } else {
-                const ch = html[i];
-                tokens.push({ type: 'text', char: ch, raw: escapeChar(ch) });
-                i++;
+                // Iterate by code point, not UTF-16 unit: indexing
+                // html[i] splits astral characters (emoji etc.) into
+                // lone surrogates, which the typing reveal then shows
+                // as � for one beat and counts as 2 chars.
+                const ch = String.fromCodePoint(html.codePointAt(i));
+                pushTextToken(tokens, ch);
+                i += ch.length;
             }
         }
 
         return tokens;
+    }
+
+    /**
+     * Push one visible character as a text token.
+     * Tabs expand to 4 spaces here, at the single choke point every
+     * path flows through: the DOM preview renders a raw tab at the
+     * browser's 8-column tab stop, the recording canvas drew it as a
+     * 1-cell blank, and the textarea used tab-size 4 — three
+     * different indentations for the same code. Fixed 4-space
+     * expansion makes preview and recording identical (and matches
+     * what VS Code shows for leading tabs at tabSize 4).
+     */
+    function pushTextToken(tokens, ch) {
+        if (ch === '\t') {
+            for (let k = 0; k < 4; k++) tokens.push({ type: 'text', char: ' ', raw: ' ' });
+        } else {
+            tokens.push({ type: 'text', char: ch, raw: escapeChar(ch) });
+        }
     }
 
     /**
@@ -160,7 +184,7 @@ const HighlightParser = (function () {
             if (c === '\n') {
                 tokens.push({ type: 'newline' });
             } else {
-                tokens.push({ type: 'text', char: c, raw: escapeChar(c) });
+                pushTextToken(tokens, c);
             }
         }
     }
