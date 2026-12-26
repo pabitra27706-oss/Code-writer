@@ -4,7 +4,11 @@
    Network-first for external resources
    ============================================= */
 
-const CACHE_VERSION = 'codetype-v2.1.3';
+// IMPORTANT: bump this string on EVERY deploy that changes a static
+// asset. The fetch handler below is cache-first for same-origin files,
+// so without a bump returning users keep running the old JS/CSS
+// indefinitely (this version sat at v2.1.3 across multiple changes).
+const CACHE_VERSION = 'codetype-v2.3.1';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -88,9 +92,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   
-  // Cache-first strategy for static assets
-  if (STATIC_ASSETS.some(asset => request.url.includes(asset))) {
+  // Cache-first strategy for static assets.
+  // Match by pathname: the old `url.includes(asset)` test matched
+  // EVERY same-origin URL because the asset './' is a substring of
+  // all of them — navigations and API calls were cache-first too.
+  const path = url.pathname;
+  const isStatic = STATIC_ASSETS.some(asset => {
+    const assetPath = new URL(asset, self.location.href).pathname;
+    return path === assetPath || (assetPath.endsWith('/') && path === assetPath + 'index.html');
+  });
+  if (isStatic) {
     event.respondWith(cacheFirst(request, STATIC_CACHE));
+    return;
+  }
+
+  // Navigations: network-first so a new deploy is picked up promptly.
+  if (request.mode === 'navigate') {
+    event.respondWith(networkFirst(request, STATIC_CACHE));
     return;
   }
   

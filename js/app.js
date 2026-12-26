@@ -447,6 +447,7 @@
                 if ($d('mobileFontSizeSelect'))
                     $d('mobileFontSizeSelect').value = fontSizeSelect.value;
                 EditorUI.setFontSize(fontSizeSelect.value);
+                Recorder.setFontSize(fontSizeSelect.value); // canvas too
                 saveSettings();
             });
         }
@@ -680,6 +681,7 @@
             mFont.addEventListener('change', () => {
                 if (fontSizeSelect) fontSizeSelect.value = mFont.value;
                 EditorUI.setFontSize(mFont.value);
+                Recorder.setFontSize(mFont.value); // canvas too
                 saveSettings();
             });
         }
@@ -1053,6 +1055,7 @@
     // ============================================================
     function onPlay() {
         if (isRecordMode) return;
+        TypingEngine.unlockAudio(); // inside the click gesture
 
         const st = TypingEngine.getState();
 
@@ -1093,6 +1096,7 @@
             stopRecEarly();
             return;
         }
+        TypingEngine.unlockAudio(); // inside the click gesture
 
         if (!Recorder.isSupported()) {
             Toast.error('Recording not supported in this browser.');
@@ -1158,9 +1162,25 @@
             }
         }
 
+        // Typing sound → into the video. The engine's clicks are routed
+        // to a MediaStreamDestination; the Recorder muxes that track
+        // with the canvas video track. Set it up BEFORE startRecording
+        // (it assembles the combined stream) and tear it down when the
+        // recording finishes (finishRec/stopRecEarly) or fails here.
+        if (s.sound) {
+            const audioStream = TypingEngine.startRecordingAudio();
+            Recorder.setAudioTrack(
+                audioStream ? audioStream.getAudioTracks()[0] : null
+            );
+        } else {
+            Recorder.setAudioTrack(null);
+        }
+
         try {
             await Recorder.startRecording();
         } catch (err) {
+            TypingEngine.stopRecordingAudio();
+            Recorder.setAudioTrack(null);
             Toast.error('Recording failed: ' + err.message, 'Error', 6000);
             isRecordMode = false;
             showEditor();
@@ -1184,6 +1204,8 @@
         }
 
         const blob = await Recorder.stopRecording();
+        TypingEngine.stopRecordingAudio();
+        Recorder.setAudioTrack(null);
         isRecordMode = false;
         hideRecUI();
         setRecBtn('rec');
@@ -1203,6 +1225,8 @@
         isAnimating = false;
 
         const blob = await Recorder.stopRecording();
+        TypingEngine.stopRecordingAudio();
+        Recorder.setAudioTrack(null);
         isRecordMode = false;
         hideRecUI();
         setRecBtn('rec');
@@ -1259,7 +1283,11 @@
             newlineDelay:   nlDelay,
             humanize:       humanize,
             mistakeEnabled: mistake,
-            soundEnabled:   withRec ? false : sound,
+            // Sound stays ON while recording: TypingEngine routes the
+            // clicks to a MediaStreamDestination (see startRec) that
+            // the Recorder muxes into the video. This used to be forced
+            // false here, which is why recordings had no typing sound.
+            soundEnabled:   sound,
 
             onStart: () => {
                 isAnimating = true;
@@ -1297,6 +1325,12 @@
                     HighlightParser.buildFullLine(line.tokens),
                     false
                 );
+                // VS Code breadcrumb: update the symbol crumb when a
+                // declaration line completes (mirrors recorder logic).
+                const text = HighlightParser.getLineText(line.tokens);
+                const sym = text.match(/(?:function|class|def|fn|func|interface|enum|type)\s+([A-Za-z_$][\w$]*)/)
+                    || text.match(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/);
+                if (sym) EditorUI.setBreadcrumbSymbol(sym[1]);
             },
 
             onComplete: async () => {
@@ -1374,7 +1408,9 @@
         const base = HighlightParser.buildPartialLine(parsedData.lines[li].tokens, cc);
         EditorUI.setLineHTML(
             num,
-            base + `<span style="color:var(--accent-red);opacity:0.75">${extraChar}</span>`,
+            // Escape: the wrong char can be a fallback correct char such
+            // as '<', which would otherwise be injected as raw HTML.
+            base + `<span style="color:var(--accent-red);opacity:0.75">${HighlightParser.escapeHtml(extraChar)}</span>`,
             true
         );
     }
@@ -1472,11 +1508,47 @@
         Toast.success('Download started! 📥', '', 2000);
     }
 
+    // --- Share-link codec -------------------------------------------------
+    // Old format used deprecated escape()/unescape() around btoa/atob and
+    // truncated at 2000 UTF-16 code units — splitting a surrogate pair
+    // made encodeURIComponent throw, so the link silently failed for
+    // emoji-heavy code. New format: UTF-8 bytes → base64url (URL-safe,
+    // no padding). Decoding falls back to the old format for old links.
+    function encodeShareCode(str) {
+        const bytes = new TextEncoder().encode(str);
+        let bin = '';
+        const CHUNK = 0x8000; // avoid argument-limit on huge strings
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+        }
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodeShareCode(s) {
+        const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        try {
+            const bin = atob(padded);
+            const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+            return new TextDecoder().decode(bytes);
+        } catch (e) {
+            // Legacy escape()-based link.
+            return decodeURIComponent(escape(atob(s)));
+        }
+    }
+
     function copyShareLink() {
         try {
-            const code = codeInput ? codeInput.value : '';
+            let code = codeInput ? codeInput.value : '';
+            // Keep URLs sane, but truncate on a code-point boundary so
+            // we never split a surrogate pair.
+            let truncated = false;
+            if (code.length > 8000) {
+                code = Array.from(code).slice(0, 8000).join('');
+                truncated = true;
+            }
             const state = {
-                c: btoa(unescape(encodeURIComponent(code.substring(0, 2000)))),
+                c: encodeShareCode(code),
                 l: languageSelect ? languageSelect.value : 'javascript',
                 f: fileNameInput  ? fileNameInput.value  : 'index.js',
                 s: speedSlider    ? speedSlider.value    : '40',
@@ -1485,7 +1557,7 @@
             const params = new URLSearchParams(state);
             const url    = `${location.origin}${location.pathname}?${params}`;
             navigator.clipboard.writeText(url).then(() => {
-                Toast.show('Link copied! 🔗', 'copy', 2500);
+                Toast.show(truncated ? 'Link copied (code truncated to fit) 🔗' : 'Link copied! 🔗', 'copy', 2500);
             }).catch(() => Toast.info('URL: ' + url, '', 8000));
         } catch (e) {
             Toast.error('Could not generate link.');
@@ -1541,7 +1613,7 @@
             const params = new URLSearchParams(location.search);
             if (params.has('c')) {
                 try {
-                    const code = decodeURIComponent(escape(atob(params.get('c'))));
+                    const code = decodeShareCode(params.get('c'));
                     if (codeInput)       codeInput.value       = code;
                     if (mobileCodeInput) mobileCodeInput.value = code;
                     if (params.has('l') && languageSelect)
@@ -1692,7 +1764,10 @@
         const chars   = code.length;
         const lines   = code ? code.split('\n').length : 0;
         const spd     = parseInt(speedSlider ? speedSlider.value : '40', 10) || 40;
-        const est     = Math.round(chars / spd);
+        // Include the per-line pauses, otherwise "~Xs" badly
+        // underestimates many-line snippets at the default 300 ms.
+        const nlMs    = parseInt(nlSlider ? nlSlider.value : '300', 10) || 0;
+        const est     = Math.round(chars / spd + Math.max(0, lines - 1) * (nlMs / 1000));
         const timeStr = est < 60
             ? `~${est}s`
             : `~${Math.floor(est / 60)}m ${est % 60}s`;

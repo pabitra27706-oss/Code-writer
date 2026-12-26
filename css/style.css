@@ -55,6 +55,27 @@ body {
     min-height: 100vh;
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+/* Keyboard focus must be visible somewhere: previously only text
+   inputs had a focus style, so Tabbing through buttons/selects/
+   toggles showed nothing at all. */
+button:focus-visible,
+select:focus-visible,
+a:focus-visible,
+input[type="range"]:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
 }
 
 /* =============================================
@@ -107,7 +128,9 @@ body {
     background: var(--bg-secondary);
     border-top: 1px solid var(--border-color);
     padding: 0 16px;
-    height: var(--panel-header-h);
+    /* Keep buttons tappable above the iPhone home indicator */
+    height: calc(var(--panel-header-h) + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -149,7 +172,7 @@ body {
     color: var(--text-primary);
     cursor: pointer;
     font-size: 16px;
-    transition: all var(--transition);
+    transition: background-color var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition), transform var(--transition);
     flex-shrink: 0;
 }
 
@@ -205,7 +228,7 @@ body {
     height: 2px;
     background: var(--text-primary);
     border-radius: 2px;
-    transition: all 0.3s ease;
+    transition: transform 0.3s ease, opacity 0.3s ease, background-color 0.3s ease;
     transform-origin: center;
 }
 
@@ -241,7 +264,7 @@ body {
 .settings-drawer {
     display: none;
     position: fixed;
-    bottom: var(--panel-header-h);
+    bottom: calc(var(--panel-header-h) + env(safe-area-inset-bottom, 0px));
     left: 0;
     right: 0;
     z-index: 160;
@@ -313,7 +336,7 @@ body {
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
-    transition: all var(--transition);
+    transition: background-color var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition), transform var(--transition);
     font-family: var(--font-ui);
 }
 
@@ -393,7 +416,7 @@ body {
     font-size: 11px;
     font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition);
+    transition: background-color var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition), transform var(--transition);
     white-space: nowrap;
 }
 
@@ -610,7 +633,7 @@ body {
     background: var(--bg-input);
     border: 1px solid var(--border-color);
     border-radius: var(--radius);
-    transition: all var(--transition);
+    transition: background-color var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition), transform var(--transition);
 }
 
 .toggle-label:hover {
@@ -618,7 +641,21 @@ body {
     color: var(--text-primary);
 }
 
-.toggle-label input[type="checkbox"] { display: none; }
+/* Visually hidden but still focusable: `display:none` removed the
+   checkbox from the tab order entirely (keyboard users couldn't
+   toggle Humanized/Typos/Sound/Minimap at all). */
+.toggle-label input[type="checkbox"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.toggle-label:focus-within .toggle-switch {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+}
 
 .toggle-switch {
     width: 34px;
@@ -626,7 +663,7 @@ body {
     background: var(--border-color);
     border-radius: 10px;
     position: relative;
-    transition: background var(--transition);
+    transition: background-color 0.22s ease;
     flex-shrink: 0;
 }
 
@@ -639,7 +676,8 @@ body {
     height: 14px;
     border-radius: 50%;
     background: var(--text-muted);
-    transition: all var(--transition);
+    /* transform (compositor) instead of animating `left` (layout) */
+    transition: transform 0.22s cubic-bezier(0.34, 1.4, 0.64, 1), background-color 0.22s ease;
 }
 
 .toggle-label input:checked + .toggle-switch {
@@ -647,7 +685,7 @@ body {
 }
 
 .toggle-label input:checked + .toggle-switch::after {
-    left: 17.5px;
+    transform: translateX(15px);
     background: #fff;
 }
 
@@ -694,7 +732,7 @@ body {
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all var(--transition);
+    transition: background-color var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition), transform var(--transition);
     user-select: none;
     flex: 1;
     min-width: 70px;
@@ -843,7 +881,11 @@ kbd {
     padding: 28px 24px;
     min-height: 100vh;
     position: relative;
-    background: var(--bg-primary);
+    /* Faint studio glow behind the editor so the preview feels
+       staged rather than pasted onto a flat page. */
+    background:
+        radial-gradient(1100px 520px at 50% -10%, rgba(88,166,255,0.07), transparent 62%),
+        var(--bg-primary);
 }
 
 /* Canvas Preview */
@@ -934,7 +976,7 @@ kbd {
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition);
+    transition: background-color var(--transition), border-color var(--transition), color var(--transition), opacity var(--transition), transform var(--transition);
     opacity: 0.5;
 }
 
@@ -961,7 +1003,8 @@ kbd {
 }
 .app-container.fullscreen .editor-body {
     max-height: none !important;
-    height: calc(100vh - 98px) !important;
+    /* titlebar 38 + tabs 36 + breadcrumb 24 + statusbar 24 */
+    height: calc(100vh - 122px) !important;
 }
 .app-container.fullscreen .btn-exit-fullscreen { display: block; }
 

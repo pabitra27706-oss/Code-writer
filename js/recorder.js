@@ -86,12 +86,25 @@ const Recorder = (function () {
         'portrait-4-5':    { w: 1080, h: 1350, label: '4:5 Portrait'     },
         'portrait-3-4':    { w: 1080, h: 1440, label: '3:4 Portrait'     },
         'landscape-4-3':   { w: 1440, h: 1080, label: '4:3 Landscape'    },
+        // --- added round 2: more platform shapes ---
+        'ultrawide-21-9':  { w: 2520, h: 1080, label: '21:9 Ultrawide'  },
+        'landscape-16-10': { w: 1728, h: 1080, label: '16:10 Laptop'    },
+        'landscape-3-2':   { w: 1620, h: 1080, label: '3:2 Classic'     },
+        'portrait-2-3':    { w: 1080, h: 1620, label: '2:3 Photo'       },
+        'portrait-19-5-9': { w: 1080, h: 2340, label: '19.5:9 Phone'    },
     };
 
     // ============================================================
     // QUALITY PRESETS
     // ============================================================
     const QualityPresets = {
+        '720p': {
+            label:       'HD 720p',
+            bitrate:     2_500_000,
+            fileSize:    '~25 MB/min',
+            recommended: 'Fast drafts, WhatsApp/Telegram shares',
+            warning:     ''
+        },
         '1080p': {
             label:       'Full HD',
             bitrate:     5_000_000,
@@ -116,12 +129,24 @@ const Recorder = (function () {
     };
 
     // Code text is normalized to a 24 px Medium font at 1080p.
-    // The other choices retain the same proportions at every output size.
+    // These scales MUST stay in step with the DOM preview sizes in
+    // css/editor.css (--code-fs: 10 / 11 / 13 / 16 / 20 / 24 px), otherwise the
+    // front preview and the recording visibly disagree — which is
+    // exactly the "font size only works on the front" bug: the canvas
+    // had its own, different scale table.
+    //   xsmall   10px DOM  ratio .77
+    //   small    11px DOM  ratio .85
+    //   medium   13px DOM  ratio 1
+    //   large    16px DOM  ratio 1.23
+    //   xlarge   20px DOM  ratio 1.54
+    //   xxlarge  24px DOM  ratio 1.85  (short lines / hooks / reels)
     const CODE_FONT_SIZE_SCALES = {
-        small:  0.75,
-        medium: 1,
-        large:  1.25,
-        xlarge: 1.5
+        xsmall:  0.77,
+        small:   0.85,
+        medium:  1,
+        large:   1.25,
+        xlarge:  1.5,
+        xxlarge: 1.85
     };
 
     // ============================================================
@@ -154,6 +179,7 @@ const Recorder = (function () {
     let lastFrameTime = 0;
     let smoothScroll = 0;
     let meshOffset   = 0; // for animated mesh
+    let audioTrack   = null; // optional live AudioTrack (typing clicks) muxed into the video
 
     // Current theme colors (set from ThemeEngine)
     let C = {};
@@ -200,6 +226,8 @@ const Recorder = (function () {
         fileName:     'index.js',
         language:     'JavaScript',
         scrollOffset: 0,
+        symbol:       '',      // breadcrumb symbol (fn/class being typed in)
+        _symbolLine:  -1,      // line the cached symbol was computed for
     };
 
     // ============================================================
@@ -297,7 +325,7 @@ const Recorder = (function () {
         const quality = config.quality;
 
         // Scale factor based on quality
-        const scaleMap = { '1080p': 1.0, '2k': 4 / 3, '4k': 2.0 };
+        const scaleMap = { '720p': 2 / 3, '1080p': 1.0, '2k': 4 / 3, '4k': 2.0 };
         const scale    = scaleMap[quality] || 1.0;
 
         config.width  = Math.round(aspect.w * scale);
@@ -308,17 +336,32 @@ const Recorder = (function () {
     // LAYOUT
     // ============================================================
     function computeLayout() {
-        const W = config.width;
-        const H = config.height;
+        const fullW = config.width;
+        const fullH = config.height;
 
         // Every ratio uses the same normalized 1080p reference. In
         // particular, landscape output no longer gets a different font scale.
-        const s = Math.min(W, H) / 1080;
+        const s = Math.min(fullW, fullH) / 1080;
         const fontScale = CODE_FONT_SIZE_SCALES[config.fontSize] || 1;
         const codePadTop = r(18 * fontScale * s);
 
+        // The editor is a floating window inset from the frame edges,
+        // like the DOM preview — NOT edge-to-edge. (The old shadow rect
+        // started at y=-pad and overflowed the frame, so the chosen
+        // background was almost entirely covered and the window had
+        // no visible corners.) All drawing below uses window-relative
+        // coordinates (L.W/L.H = window size) after a translate().
+        const winPad = r(28 * s);
+        const W = Math.max(1, fullW - winPad * 2);
+        const H = Math.max(1, fullH - winPad * 2);
+        const fontPx = r(24 * fontScale * s);
+
         L = {
             W, H, s,
+            fullW, fullH,
+            winX: winPad,
+            winY: winPad,
+            winR: r(14 * s),
 
             titleH:      r(44 * s),
             titlePadX:   r(14 * s),
@@ -331,8 +374,15 @@ const Recorder = (function () {
             tabFont:     r(14 * s),
             tabAccent:   r(2.5 * s),
 
-            fontSize:    r(24 * fontScale * s),
-            lineH:       r(40 * fontScale * s),
+            // VS Code activity bar (left rail) + breadcrumb row.
+            // Widths scale with the frame (s), NOT the code font size —
+            // exactly like real VS Code.
+            abW:         r(48 * s),
+            breadcrumbH: r(24 * s),
+            breadcrumbFont: r(12.5 * s),
+
+            fontSize:    fontPx,
+            lineH:       r(fontPx * 1.62),
             lineNumPadR: r(28 * s),
             lineNumGap:  r(10 * s),
             codePadTop:  codePadTop,
@@ -366,11 +416,12 @@ const Recorder = (function () {
             statusY:      0,
         };
 
-        L.codeAreaY = L.titleH + L.tabH;
+        L.codeAreaY = L.titleH + L.tabH + L.breadcrumbH;
         L.codeAreaH = Math.max(1, H - L.codeAreaY - L.statusH);
         L.statusY   = H - L.statusH;
-        L.codeViewportW = Math.max(1, W - L.sbW - L.mmW);
-        L.codeRight = L.codeViewportW - L.codePadR;
+        // Code viewport excludes the activity rail on the left.
+        L.codeViewportW = Math.max(1, W - L.abW - L.sbW - L.mmW);
+        L.codeRight = L.abW + L.codeViewportW - L.codePadR;
     }
 
     function measureChar() {
@@ -387,7 +438,7 @@ const Recorder = (function () {
             : 2;
 
         L.lineNumW = r(digits * charW + L.lineNumPadR + L.lineNumGap);
-        L.codeX    = L.lineNumW;
+        L.codeX    = L.abW + L.lineNumW;
         L.codeW    = Math.max(1, L.codeRight - L.codeX);
         maxCharsPerRow = Math.max(1, Math.floor(L.codeW / charW));
         visibleRows    = Math.max(1, Math.floor(
@@ -483,6 +534,8 @@ const Recorder = (function () {
         state.currentChar  = 0;
         state.totalRevealed = 0;
         state.scrollOffset  = 0;
+        state.symbol        = '';
+        state._symbolLine   = -1;
         smoothScroll        = 0;
         typingDone          = false;
         recalcCodeMetrics();
@@ -493,11 +546,42 @@ const Recorder = (function () {
         state.language = lang || '';
     }
 
+    // Breadcrumb symbol: last `function/class/def/... NAME` or
+    // `const NAME =` at or above the current line. Kept in step with
+    // the DOM preview logic in app.js (onLineComplete).
+    const SYMBOL_PATTERNS = [
+        /(?:function|class|def|fn|func|interface|enum|type)\s+([A-Za-z_$][\w$]*)/,
+        /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/,
+    ];
+
+    function _lineText(tokens) {
+        if (!tokens) return '';
+        let out = '';
+        for (const tk of tokens) if (tk.type === 'text') out += tk.char;
+        return out;
+    }
+
+    function _refreshSymbol() {
+        if (!state.parsedData || state._symbolLine === state.currentLine) return;
+        state._symbolLine = state.currentLine;
+        let found = '';
+        const lines = state.parsedData.lines;
+        for (let i = 0; i <= state.currentLine && i < lines.length; i++) {
+            const text = _lineText(lines[i].tokens);
+            for (const re of SYMBOL_PATTERNS) {
+                const m = text.match(re);
+                if (m) found = m[1];
+            }
+        }
+        state.symbol = found;
+    }
+
     function updateState(lineIdx, charCount, revealed, total) {
         state.currentLine   = lineIdx;
         state.currentChar   = charCount;
         state.totalRevealed = revealed;
         state.totalChars    = total;
+        _refreshSymbol();
         calcScroll();
     }
 
@@ -557,19 +641,25 @@ const Recorder = (function () {
                 return;
             }
 
-            const mime = BrowserSupport.getMimeType(config.format);
-            if (!mime) {
-                reject(new Error('No supported recording format found'));
-                return;
+            // Mux the typing-click audio track (if the user enabled
+            // Sound) into the same stream. captureStream() alone is
+            // video-only — that, plus app.js forcing sound off while
+            // recording, is why recordings were always silent.
+            const hasAudio = !!(audioTrack && audioTrack.readyState === 'live');
+            if (hasAudio) {
+                try { stream.addTrack(audioTrack); }
+                catch (e) { /* fall through to video-only below */ }
             }
 
-            try {
-                mediaRecorder = new MediaRecorder(stream, {
-                    mimeType:            mime,
-                    videoBitsPerSecond:  config.bitrate,
-                });
-            } catch (e) {
-                reject(new Error('MediaRecorder failed: ' + e.message));
+            mediaRecorder = _createMediaRecorder(stream, hasAudio);
+            if (!mediaRecorder) {
+                // Audio-capable muxers rejected: retry video-only.
+                try {
+                    mediaRecorder = _createMediaRecorder(canvas.captureStream(config.fps), false);
+                } catch (e) { /* handled below */ }
+            }
+            if (!mediaRecorder) {
+                reject(new Error('MediaRecorder failed: no supported mimeType for ' + config.format));
                 return;
             }
 
@@ -582,6 +672,61 @@ const Recorder = (function () {
             tick(performance.now());
             resolve();
         });
+    }
+
+    // Try mimeTypes in order (audio-capable first when we have an
+    // audio track). Returns null if the browser rejects them all.
+    function _createMediaRecorder(stream, withAudio) {
+        const candidates = [];
+        if (withAudio) {
+            if (config.format === 'mp4') {
+                candidates.push(
+                    'video/mp4;codecs=avc1.640028,mp4a.40.2',
+                    'video/mp4;codecs=avc1,mp4a',
+                    'video/mp4'
+                );
+            } else {
+                candidates.push(
+                    'video/webm;codecs=vp9,opus',
+                    'video/webm;codecs=vp8,opus',
+                    'video/webm'
+                );
+            }
+        }
+        const preferred = BrowserSupport.getMimeType(config.format);
+        if (preferred) candidates.push(preferred);
+        candidates.push('');
+
+        for (const mime of candidates) {
+            try {
+                if (mime && typeof MediaRecorder.isTypeSupported === 'function'
+                        && !MediaRecorder.isTypeSupported(mime)) continue;
+                return new MediaRecorder(stream, {
+                    mimeType: mime || undefined,
+                    videoBitsPerSecond: config.bitrate,
+                    ...(withAudio ? { audioBitsPerSecond: 128000 } : {}),
+                });
+            } catch (e) { /* try next candidate */ }
+        }
+        return null;
+    }
+
+    /** Attach (or detach, with null) a live typing-sound AudioTrack
+        to be muxed into the next recording. */
+    function setAudioTrack(track) {
+        audioTrack = track || null;
+    }
+
+    /** Change the code font size. Works before init (stored in config),
+        on an existing canvas, and even mid-recording (the render loop
+        reads the layout each frame). This is what makes the setting
+        actually apply to recordings, matching the DOM preview. */
+    function setFontSize(size) {
+        if (!CODE_FONT_SIZE_SCALES[size]) return;
+        config.fontSize = size;
+        if (!canvas || !ctx) return;
+        computeLayout();
+        measureChar();
     }
 
     function stopRecording() {
@@ -641,15 +786,27 @@ const Recorder = (function () {
         // Animate mesh offset
         meshOffset += 0.3;
 
+        // Background fills the whole frame; the editor window floats
+        // inset on top of it (window-relative drawing via translate).
         drawBackground();
-        drawEditorShadow();
+
+        ctx.save();
+        ctx.translate(L.winX, L.winY);
+        drawEditorShadow(); // base fill + soft shadow, before clipping
+
+        // Clip everything else to the window's rounded corners.
+        rrect(0, 0, L.W, L.H, L.winR);
+        ctx.clip();
         drawTitleBar();
+        drawActivityBar();
         drawTabBar();
+        drawBreadcrumb();
         drawCode();
         drawScrollbar();
         if (config.showMinimap) drawMinimap();
         drawStatusBar();
         if (config.watermark && config.watermark.text) drawWatermark();
+        ctx.restore();
     }
 
     // ============================================================
@@ -657,8 +814,9 @@ const Recorder = (function () {
     // ============================================================
     function drawBackground() {
         const bg = BACKGROUNDS[config.background] || BACKGROUNDS['solid-black'];
-        const W  = L.W;
-        const H  = L.H;
+        // Full frame (not window-relative): drawn before translate().
+        const W  = L.fullW || config.width;
+        const H  = L.fullH || config.height;
 
         // Handle custom color
         if (config.background === 'custom-color') {
@@ -734,24 +892,16 @@ const Recorder = (function () {
     // EDITOR SHADOW (glow behind editor window)
     // ============================================================
     function drawEditorShadow() {
-        const pad   = r(24 * L.s);
-        const x     = pad;
-        const y     = L.codeAreaY - L.titleH - L.tabH - pad;
-        const w     = L.W - pad * 2;
-        const h     = L.codeAreaH + L.titleH + L.tabH + L.statusH + pad * 2;
-        const glow  = r(40 * L.s);
-
-        ctx.shadowColor   = 'rgba(0,0,0,0.6)';
-        ctx.shadowBlur    = glow;
-        ctx.shadowOffsetY = r(8 * L.s);
+        // Window-relative (already translated): exactly the window rect.
+        ctx.save();
+        ctx.shadowColor   = 'rgba(0,0,0,0.55)';
+        ctx.shadowBlur    = r(42 * L.s);
+        ctx.shadowOffsetY = r(10 * L.s);
 
         ctx.fillStyle = C.editorBg || '#1a1b26';
-        rrect(x, 0, w, h, r(12 * L.s));
+        rrect(0, 0, L.W, L.H, L.winR);
         ctx.fill();
-
-        ctx.shadowColor   = 'transparent';
-        ctx.shadowBlur    = 0;
-        ctx.shadowOffsetY = 0;
+        ctx.restore();
     }
 
     // ============================================================
@@ -791,38 +941,162 @@ const Recorder = (function () {
     function drawTabBar() {
         const y  = L.titleH;
         const h  = L.tabH;
+        const x0 = L.abW; // tabs start right of the activity bar
 
         ctx.fillStyle = C.tabBg || C.editorBg;
-        ctx.fillRect(0, y, L.W, h);
+        ctx.fillRect(x0, y, L.W - x0, h);
         ctx.fillStyle = C.titleBorder || C.editorBg;
-        ctx.fillRect(0, y + h - 1, L.W, 1);
+        ctx.fillRect(x0, y + h - 1, L.W - x0, 1);
 
         ctx.font = `${L.tabFont}px ${config.uiFont}`;
         const tw  = ctx.measureText(state.fileName).width;
-        const tabW = Math.min(L.W * 0.55, tw + L.tabPadX * 2 + r(28 * L.s));
+        const tabW = Math.min((L.W - x0) * 0.55, tw + L.tabPadX * 2 + r(28 * L.s));
 
         // Active tab background
         ctx.fillStyle = C.tabActive || C.editorBg;
-        ctx.fillRect(0, y, tabW, h);
+        ctx.fillRect(x0, y, tabW, h);
 
         // Tab accent line
         ctx.fillStyle = C.tabAccent || '#58a6ff';
-        ctx.fillRect(0, y + h - L.tabAccent - 1, tabW, L.tabAccent);
+        ctx.fillRect(x0, y + h - L.tabAccent - 1, tabW, L.tabAccent);
 
         // Tab right border
         ctx.fillStyle = C.titleBorder || '#101014';
-        ctx.fillRect(tabW, y, 1, h);
+        ctx.fillRect(x0 + tabW, y, 1, h);
 
         // File name text
         ctx.font         = `${L.tabFont}px ${config.uiFont}`;
         ctx.fillStyle    = C.white || '#e6edf3';
         ctx.textBaseline = 'middle';
         ctx.textAlign    = 'left';
-        ctx.fillText(state.fileName, L.tabPadX, y + h / 2);
+        ctx.fillText(state.fileName, x0 + L.tabPadX, y + h / 2);
 
         // Close × symbol
         ctx.fillStyle = C.muted || '#484f58';
-        ctx.fillText('×', tabW - L.tabPadX * 0.8, y + h / 2);
+        ctx.fillText('×', x0 + tabW - L.tabPadX * 0.8, y + h / 2);
+    }
+
+    // ============================================================
+    // ACTIVITY BAR (VS Code left rail) + BREADCRUMB
+    // Icons are drawn as simple strokes so the recording reads
+    // "VS Code" on every platform (no emoji/font dependence).
+    // ============================================================
+    function drawActivityBar() {
+        const x = 0, y = L.titleH, w = L.abW;
+        const h = L.H - L.titleH - L.statusH;
+
+        ctx.fillStyle = C.titleBar || C.editorBar || C.editorBg;
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = C.titleBorder || C.editorBg;
+        ctx.fillRect(x + w - 1, y, 1, h);
+
+        const cx = x + w / 2;
+        const box = r(20 * L.s);              // icon glyph box
+        const step = r(46 * L.s);             // vertical spacing
+        const topY = y + r(14 * L.s) + box / 2;
+        const muted = C.lineNum || C.muted || '#484f58';
+        const active = C.text || '#e6edf3';
+
+        ctx.lineWidth = Math.max(1, r(1.6 * L.s));
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        const icons = ['files', 'search', 'branch', 'run', 'extensions'];
+        icons.forEach((name, i) => {
+            _activityIcon(name, cx, topY + i * step, box, i === 0 ? active : muted);
+        });
+        // Active indicator (files is the selected view, like VS Code)
+        ctx.fillStyle = active;
+        ctx.fillRect(x, topY - box / 2, Math.max(1, r(2 * L.s)), box);
+
+        // Bottom: account + gear
+        _activityIcon('account', cx, y + h - step * 1.55, box, muted);
+        _activityIcon('gear',    cx, y + h - r(18 * L.s) - box / 2, box, muted);
+    }
+
+    function _activityIcon(name, cx, cy, box, color) {
+        const u = box / 20; // unit: design icons on a 20x20 grid
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        switch (name) {
+            case 'files':
+                ctx.strokeRect(cx - 6 * u, cy - 7 * u, 11 * u, 13 * u);
+                ctx.moveTo(cx - 2 * u, cy - 7 * u);
+                ctx.lineTo(cx - 2 * u, cy + 3 * u);
+                ctx.lineTo(cx + 7 * u, cy + 3 * u);
+                ctx.lineTo(cx + 7 * u, cy - 3 * u);
+                ctx.closePath();
+                break;
+            case 'search':
+                ctx.arc(cx - 2 * u, cy - 2 * u, 5.5 * u, 0, Math.PI * 2);
+                ctx.moveTo(cx + 2 * u, cy + 2 * u);
+                ctx.lineTo(cx + 7 * u, cy + 7 * u);
+                break;
+            case 'branch':
+                ctx.arc(cx - 4 * u, cy - 5 * u, 2.4 * u, 0, Math.PI * 2);
+                ctx.arc(cx - 4 * u, cy + 6 * u, 2.4 * u, 0, Math.PI * 2);
+                ctx.arc(cx + 5 * u, cy - 5 * u, 2.4 * u, 0, Math.PI * 2);
+                ctx.moveTo(cx - 4 * u, cy - 2.6 * u);
+                ctx.lineTo(cx - 4 * u, cy + 3.6 * u);
+                ctx.moveTo(cx + 5 * u, cy - 2.6 * u);
+                ctx.lineTo(cx + 5 * u, cy + 1 * u);
+                ctx.quadraticCurveTo(cx + 5 * u, cy + 6 * u, cx - 1.6 * u, cy + 6 * u);
+                break;
+            case 'run':
+                ctx.moveTo(cx - 4 * u, cy - 6 * u);
+                ctx.lineTo(cx + 6 * u, cy);
+                ctx.lineTo(cx - 4 * u, cy + 6 * u);
+                ctx.closePath();
+                // play+bug: small bug dot under the triangle is skipped;
+                // the triangle alone reads as Run & Debug at video size.
+                break;
+            case 'extensions':
+                ctx.strokeRect(cx - 7 * u, cy - 7 * u, 6 * u, 6 * u);
+                ctx.strokeRect(cx + 1 * u, cy - 7 * u, 6 * u, 6 * u);
+                ctx.strokeRect(cx - 7 * u, cy + 1 * u, 6 * u, 6 * u);
+                ctx.strokeRect(cx + 1 * u, cy + 1 * u, 6 * u, 6 * u);
+                break;
+            case 'account':
+                ctx.arc(cx, cy - 3.5 * u, 3.6 * u, 0, Math.PI * 2);
+                ctx.moveTo(cx - 6.5 * u, cy + 7.5 * u);
+                ctx.quadraticCurveTo(cx, cy + 0.5 * u, cx + 6.5 * u, cy + 7.5 * u);
+                break;
+            case 'gear':
+                ctx.arc(cx, cy, 3.2 * u, 0, Math.PI * 2);
+                for (let i = 0; i < 8; i++) {
+                    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+                    ctx.moveTo(cx + Math.cos(a) * 4.6 * u, cy + Math.sin(a) * 4.6 * u);
+                    ctx.lineTo(cx + Math.cos(a) * 7.2 * u, cy + Math.sin(a) * 7.2 * u);
+                }
+                break;
+        }
+        ctx.stroke();
+    }
+
+    function drawBreadcrumb() {
+        const y = L.titleH + L.tabH;
+        const x0 = L.abW;
+
+        ctx.fillStyle = C.editorBg || '#1a1b26';
+        ctx.fillRect(x0, y, L.W - x0, L.breadcrumbH);
+
+        ctx.font         = `${L.breadcrumbFont}px ${config.uiFont}`;
+        ctx.fillStyle    = C.muted || C.lineNum || '#484f58';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign    = 'left';
+
+        const tx = x0 + L.tabPadX;
+        const ty = y + L.breadcrumbH / 2;
+        ctx.fillText(state.fileName, tx, ty);
+
+        if (state.symbol) {
+            const fw = ctx.measureText(state.fileName).width;
+            ctx.fillText('›', tx + fw + r(8 * L.s), ty);
+            const sw = ctx.measureText('›').width;
+            ctx.fillStyle = C.lineNumActive || C.text || '#a9b1d6';
+            ctx.fillText(state.symbol, tx + fw + r(8 * L.s) + sw + r(8 * L.s), ty);
+        }
     }
 
     // ============================================================
@@ -836,7 +1110,7 @@ const Recorder = (function () {
 
         ctx.save();
         ctx.beginPath();
-        ctx.rect(0, L.codeAreaY, L.codeViewportW, L.codeAreaH);
+        ctx.rect(L.abW, L.codeAreaY, L.codeViewportW, L.codeAreaH);
         ctx.clip();
 
         for (let li = 0; li < lines.length && li <= state.currentLine; li++) {
@@ -861,7 +1135,7 @@ const Recorder = (function () {
                 if (hlOff > -1 && hlOff < visibleRows) {
                     const hlY = L.codeAreaY + L.codePadTop + hlOff * L.lineH;
                     ctx.fillStyle = C.currentLine || 'rgba(255,255,255,0.04)';
-                    ctx.fillRect(0, hlY, L.codeViewportW, L.lineH);
+                    ctx.fillRect(L.abW, hlY, L.codeViewportW, L.lineH);
                 }
             }
 
@@ -874,12 +1148,15 @@ const Recorder = (function () {
                 ctx.textAlign    = 'right';
                 ctx.font         = `${L.fontSize}px ${config.fontFamily}`;
                 ctx.textBaseline = 'middle';
-                ctx.fillText(String(li + 1), L.lineNumW - L.lineNumPadR, lnY);
+                ctx.fillText(String(li + 1), L.abW + L.lineNumW - L.lineNumPadR, lnY);
                 ctx.textAlign = 'left';
             }
 
             renderTokens(line.tokens, show, startRow);
-            if (li === state.currentLine) drawCursor(show);
+            if (li === state.currentLine) {
+                const nextChar = cursor ? _charAt(line.tokens, cursor.chars) : '';
+                drawCursor(show, nextChar);
+            }
         }
 
         ctx.restore();
@@ -892,6 +1169,7 @@ const Recorder = (function () {
         const colorStack = [{ color: C.text || '#a9b1d6', italic: false }];
 
         ctx.font         = `${L.fontSize}px ${config.fontFamily}`;
+        renderTokens._font = ctx.font;
         ctx.textAlign    = 'left';
         ctx.textBaseline = 'middle';
 
@@ -921,7 +1199,13 @@ const Recorder = (function () {
                     const inComment = colorStack.some(item => item.italic);
                     const fontStyle = inComment ? 'italic ' : '';
 
-                    ctx.font      = `${fontStyle}${L.fontSize}px ${config.fontFamily}`;
+                    // Only touch ctx.font when the style actually
+                    // changes (setting it per-char forces re-parsing).
+                    const wantFont = `${fontStyle}${L.fontSize}px ${config.fontFamily}`;
+                    if (wantFont !== renderTokens._font) {
+                        ctx.font = wantFont;
+                        renderTokens._font = wantFont;
+                    }
                     ctx.fillStyle = style.color || C.text || '#a9b1d6';
                     // A tab occupies one deterministic monospace cell here;
                     // drawing it as a space prevents an unpredictable advance.
@@ -936,7 +1220,20 @@ const Recorder = (function () {
     // ============================================================
     // CURSOR
     // ============================================================
-    function drawCursor(chars) {
+    // Visible char at index in a token list (for the block cursor).
+    function _charAt(tokens, idx) {
+        if (!tokens) return '';
+        let n = 0;
+        for (const tk of tokens) {
+            if (tk.type === 'text') {
+                if (n === idx) return tk.char;
+                n++;
+            }
+        }
+        return '';
+    }
+
+    function drawCursor(chars, nextChar) {
         const cursor = getCursorPosition(chars);
         if (!cursor) return;
 
@@ -958,13 +1255,18 @@ const Recorder = (function () {
 
         switch (config.cursorStyle) {
             case 'block': {
-                ctx.fillStyle = _hexAlpha(cColor, 0.35);
-                ctx.fillRect(x, y + inset, charW, L.lineH - inset * 2);
-                // Draw char under cursor in editor color
+                // Solid block like VS Code: filled cell with the actual
+                // character under the cursor knocked out in the editor
+                // colour (previously a '█' glyph was stamped on top,
+                // which read as a blob and hid the character).
                 ctx.fillStyle = cColor;
-                ctx.font         = `${L.fontSize}px ${config.fontFamily}`;
-                ctx.textBaseline = 'middle';
-                ctx.fillText('█', x, y + L.lineH / 2);
+                ctx.fillRect(x, y + inset, charW, L.lineH - inset * 2);
+                if (nextChar && nextChar !== ' ' && nextChar !== '\t') {
+                    ctx.fillStyle    = C.editorBg || '#1a1b26';
+                    ctx.font         = `${L.fontSize}px ${config.fontFamily}`;
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(nextChar, x, y + L.lineH / 2);
+                }
                 break;
             }
             case 'underline': {
@@ -1090,12 +1392,23 @@ const Recorder = (function () {
         ctx.textBaseline = 'middle';
         ctx.fillStyle    = C.muted || '#484f58';
 
+        // VS Code "remote window" indicator block (far-left, accent bg)
+        const remoteW = r(30 * L.s);
+        ctx.fillStyle = C.tabAccent || '#58a6ff';
+        ctx.fillRect(0, y, remoteW, h);
+        ctx.fillStyle = C.editorBg || '#1a1b26';
+        ctx.textAlign = 'center';
+        ctx.font = `700 ${r(11 * L.s)}px ${config.uiFont}`;
+        ctx.fillText('><', remoteW / 2, mid);
+        ctx.font = `${L.statusFont}px ${config.uiFont}`;
+        ctx.fillStyle = C.muted || '#484f58';
+
         // Left items
         ctx.textAlign = 'left';
-        ctx.fillText(state.language, L.statusPadX, mid);
+        ctx.fillText(state.language, remoteW + L.statusPadX, mid);
 
         const langW = ctx.measureText(state.language).width;
-        ctx.fillText('UTF-8', L.statusPadX + langW + r(20 * L.s), mid);
+        ctx.fillText('UTF-8', remoteW + L.statusPadX + langW + r(20 * L.s), mid);
 
         // Right items
         ctx.textAlign = 'right';
@@ -1225,6 +1538,8 @@ const Recorder = (function () {
         setComplete,
         startRecording,
         stopRecording,
+        setAudioTrack,
+        setFontSize,
         isRecording,
         isSupported,
         getCanvas,

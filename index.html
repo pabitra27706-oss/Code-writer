@@ -2,7 +2,9 @@
 <html lang="en" data-theme="tokyo-night">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <!-- No maximum-scale / user-scalable=no: blocking pinch-zoom is an
+         accessibility failure and fails WCAG target-size guidance. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>CodeType Studio</title>
     <meta name="description" content="Transform your code into beautiful typing animations — record and share as MP4 or WebM video">
     
@@ -188,12 +190,14 @@ console.log(result);</textarea>
                 </select>
             </div>
             <div class="input-group half">
-                <label for="fontSizeSelect">Font Size</label>
+                <label for="fontSizeSelect">Font Size <span class="label-hint">+ recording</span></label>
                 <select id="fontSizeSelect">
+                    <option value="xsmall">X-Small</option>
                     <option value="small">Small</option>
                     <option value="medium" selected>Medium</option>
                     <option value="large">Large</option>
                     <option value="xlarge">X-Large</option>
+                    <option value="xxlarge">XX-Large</option>
                 </select>
             </div>
         </div>
@@ -229,7 +233,7 @@ console.log(result);</textarea>
                 <span class="toggle-switch"></span>
                 <span>Typos</span>
             </label>
-            <label class="toggle-label">
+            <label class="toggle-label" title="Typing clicks — also recorded into the video">
                 <input type="checkbox" id="soundToggle">
                 <span class="toggle-switch"></span>
                 <span>Sound 🔊</span>
@@ -254,11 +258,17 @@ console.log(result);</textarea>
                     <option value="portrait-4-5">4:5 IG Post</option>
                     <option value="portrait-3-4">3:4 Portrait</option>
                     <option value="landscape-4-3">4:3 Classic</option>
+                    <option value="ultrawide-21-9">21:9 Ultrawide</option>
+                    <option value="landscape-16-10">16:10 Laptop</option>
+                    <option value="landscape-3-2">3:2 Classic</option>
+                    <option value="portrait-2-3">2:3 Photo</option>
+                    <option value="portrait-19-5-9">19.5:9 Phone</option>
                 </select>
             </div>
             <div class="input-group half">
                 <label for="qualitySelect">Quality</label>
                 <select id="qualitySelect">
+                    <option value="720p">HD 720p • ~25 MB/min</option>
                     <option value="1080p">Full HD</option>
                     <option value="2k">2K</option>
                     <option value="4k">4K</option>
@@ -362,32 +372,71 @@ console.log(result);</textarea>
                 </div>
             </div>
 
-            <div class="editor-tabs">
-                <div class="tab active" id="editorTab">
-                    <span class="tab-icon" id="tabIcon">📄</span>
-                    <span class="tab-name" id="tabName">index.js</span>
-                    <span class="tab-close">×</span>
+            <!-- VS Code workarea: activity bar (left rail) + center column.
+                 The recorder canvas draws the same rail + breadcrumb so
+                 the recording matches this preview. -->
+            <div class="editor-workarea">
+                <div class="editor-activitybar" aria-hidden="true">
+                    <span class="activity-btn active" title="Explorer">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/><path d="M15 3h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2"/><path d="M9 3v18"/></svg>
+                    </span>
+                    <span class="activity-btn" title="Search">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6"/><path d="M14.5 14.5L20 20"/></svg>
+                    </span>
+                    <span class="activity-btn" title="Source Control">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5v3a3 3 0 0 1-3 3H8.5"/></svg>
+                    </span>
+                    <span class="activity-btn" title="Run and Debug">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l12 8-12 8z"/></svg>
+                    </span>
+                    <span class="activity-btn" title="Extensions">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><path d="M13 13h8v8h-8z"/></svg>
+                    </span>
+                    <span class="activity-spacer"></span>
+                    <span class="activity-btn" title="Accounts">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-5.5 8-5.5s6.5 1.5 8 5.5"/></svg>
+                    </span>
+                    <span class="activity-btn" title="Manage">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg>
+                    </span>
                 </div>
-            </div>
 
-            <div class="editor-main">
-                <div class="editor-body" id="editorBody">
-                    <div class="code-area" id="codeArea">
-                        <div class="code-line" data-line="1">
-                            <span class="line-number">1</span>
-                            <span class="line-content">
-                                <span class="cursor blink">|</span>
-                            </span>
+                <div class="editor-center">
+                    <div class="editor-tabs">
+                        <div class="tab active" id="editorTab">
+                            <span class="tab-icon" id="tabIcon">📄</span>
+                            <span class="tab-name" id="tabName">index.js</span>
+                            <span class="tab-close">×</span>
                         </div>
                     </div>
-                </div>
-                <div class="editor-minimap" id="editorMinimap" style="display:none;">
-                    <canvas id="minimapCanvas"></canvas>
+
+                    <div class="editor-breadcrumb" aria-hidden="true">
+                        <span id="breadcrumbFile">index.js</span>
+                        <span class="breadcrumb-sep" id="breadcrumbSep" style="display:none;">›</span>
+                        <span class="breadcrumb-symbol" id="breadcrumbSymbol" style="display:none;"></span>
+                    </div>
+
+                    <div class="editor-main">
+                        <div class="editor-body" id="editorBody">
+                            <div class="code-area" id="codeArea">
+                                <div class="code-line" data-line="1">
+                                    <span class="line-number">1</span>
+                                    <span class="line-content">
+                                        <span class="cursor blink cursor-line"></span>
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="editor-minimap" id="editorMinimap" style="display:none;">
+                            <canvas id="minimapCanvas"></canvas>
+                        </div>
+                    </div>
                 </div>
             </div>
 
             <div class="editor-statusbar">
                 <div class="status-left">
+                    <span class="status-remote" aria-hidden="true">&gt;&lt;</span>
                     <span class="status-item status-branch">
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <line x1="6" y1="3" x2="6" y2="15"/>
@@ -437,20 +486,20 @@ console.log(result);</textarea>
 
     <div class="mobile-controls">
         <!-- Play -->
-        <button class="mobile-btn mobile-btn-play" id="mobileBtnPlay" title="Play">
+        <button class="mobile-btn mobile-btn-play" id="mobileBtnPlay" title="Play" aria-label="Play or pause">
             <span id="mobilePlayIcon">▶</span>
         </button>
 
         <!-- Record -->
-        <button class="mobile-btn mobile-btn-record" id="mobileBtnRecord" title="Record">
+        <button class="mobile-btn mobile-btn-record" id="mobileBtnRecord" title="Record" aria-label="Record video">
             <span id="mobileRecordIcon">⏺</span>
         </button>
 
         <!-- Reset -->
-        <button class="mobile-btn" id="mobileBtnReset" title="Reset">⟲</button>
+        <button class="mobile-btn" id="mobileBtnReset" title="Reset" aria-label="Reset animation">⟲</button>
 
         <!-- Settings hamburger -->
-        <button class="mobile-btn mobile-btn-settings" id="mobileBtnSettings" title="Settings">
+        <button class="mobile-btn mobile-btn-settings" id="mobileBtnSettings" title="Settings" aria-label="Settings">
             <div class="hamburger" id="hamburgerIcon">
                 <span></span>
                 <span></span>
@@ -634,10 +683,12 @@ console.log(result);</textarea>
                 <div class="input-group half">
                     <label for="mobileFontSizeSelect">Font Size</label>
                     <select id="mobileFontSizeSelect">
+                        <option value="xsmall">X-Small</option>
                         <option value="small">Small</option>
                         <option value="medium" selected>Medium</option>
                         <option value="large">Large</option>
                         <option value="xlarge">X-Large</option>
+                        <option value="xxlarge">XX-Large</option>
                     </select>
                 </div>
             </div>
@@ -676,7 +727,7 @@ console.log(result);</textarea>
                     <span class="toggle-switch"></span>
                     <span>Typos</span>
                 </label>
-                <label class="toggle-label">
+                <label class="toggle-label" title="Typing clicks — also recorded into the video">
                     <input type="checkbox" id="mobileSoundToggle">
                     <span class="toggle-switch"></span>
                     <span>Sound 🔊</span>
@@ -704,11 +755,17 @@ console.log(result);</textarea>
                         <option value="portrait-4-5">4:5 IG Post</option>
                         <option value="portrait-3-4">3:4 Portrait</option>
                         <option value="landscape-4-3">4:3 Classic</option>
+                        <option value="ultrawide-21-9">21:9 Ultrawide</option>
+                        <option value="landscape-16-10">16:10 Laptop</option>
+                        <option value="landscape-3-2">3:2 Classic</option>
+                        <option value="portrait-2-3">2:3 Photo</option>
+                        <option value="portrait-19-5-9">19.5:9 Phone</option>
                     </select>
                 </div>
                 <div class="input-group half">
                     <label for="mobileQualitySelect">Quality</label>
                     <select id="mobileQualitySelect">
+                    <option value="720p">HD 720p • ~25 MB/min</option>
                         <option value="1080p">Full HD</option>
                         <option value="2k">2K</option>
                         <option value="4k">4K</option>
@@ -858,28 +915,16 @@ if ('serviceWorker' in navigator) {
     });
 }
 
-// Handle install prompt
+// Handle install prompt.
+// NOTE: prompt() must be called from a user gesture in most browsers —
+// the previous version auto-fired it 30s after load (often rejected
+// with "no user gesture") and nagged users who had just opened the
+// page. We still capture the event so a future explicit "Install"
+// button can use it.
 let deferredPrompt;
 window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     deferredPrompt = e;
-    
-    console.log('💾 PWA install available');
-    
-    // Auto-show prompt after 30 seconds if not installed
-    setTimeout(() => {
-        if (deferredPrompt) {
-            deferredPrompt.prompt();
-            deferredPrompt.userChoice.then(choice => {
-                if (choice.outcome === 'accepted') {
-                    console.log('✅ User installed PWA');
-                } else {
-                    console.log('❌ User dismissed install');
-                }
-                deferredPrompt = null;
-            });
-        }
-    }, 30000);
 });
 
 // Detect when app is installed

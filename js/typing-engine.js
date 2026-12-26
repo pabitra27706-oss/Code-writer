@@ -33,6 +33,10 @@ const TypingEngine = (function () {
 
     // ---- Audio ----
     let audioCtx = null;
+    let masterGain = null;      // shared gain → speakers (+ recording node)
+    let noiseBuffer = null;     // cached white-noise buffer for key clicks
+    let recDest = null;         // MediaStreamAudioDestinationNode while recording
+    let lastSoundAt = 0;        // throttle: at most one click per ~24 ms
 
     // ---- QWERTY adjacent keys ----
     const NEARBY_KEYS = {
@@ -253,10 +257,11 @@ const TypingEngine = (function () {
                 return;
             }
 
+            const ch = HighlightParser.getCharAt(line.tokens, currentChar);
             currentChar++;
             totalRevealed++;
 
-            if (soundEnabled) _playKeySound();
+            if (soundEnabled) _playKeySound(ch);
 
             // Get suggestion for next word
             const suggestion = onSuggestion ? _getNextWord() : '';
@@ -274,6 +279,8 @@ const TypingEngine = (function () {
             currentLine++;
             currentChar   = 0;
             totalRevealed++;
+
+            if (soundEnabled) _playEnterSound();
 
             if (currentLine >= lines.length) {
                 _finish();
@@ -394,36 +401,105 @@ const TypingEngine = (function () {
     }
 
     // ============================================================
-    // AUDIO
+    // AUDIO — natural keyboard clicks (filtered noise, not beeps)
+    //
+    // A real key press is a short noise transient through the keycap/
+    // switch body, so we play a tiny burst of white noise through a
+    // band-pass filter whose pitch jitters per keystroke. Different
+    // keys sound different: space = deeper thock, Enter = lowest,
+    // backspace = dry tick. The same graph can also feed a
+    // MediaStreamDestination so the clicks end up *inside* the
+    // recorded video (see startRecordingAudio).
     // ============================================================
 
-    function _playKeySound() {
-        _sound(800 + Math.random() * 600, 'square', 0.028, 0.05);
+    function _ensureAudio() {
+        if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return false;
+            audioCtx = new AC();
+            masterGain = audioCtx.createGain();
+            masterGain.gain.value = 0.9;
+            masterGain.connect(audioCtx.destination);
+
+            // 0.12 s of white noise, reused for every click.
+            noiseBuffer = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * 0.12), audioCtx.sampleRate);
+            const data = noiseBuffer.getChannelData(0);
+            for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        return true;
+    }
+
+    /** Create/resume the context from a user gesture (Play/Record click).
+        Browsers refuse to start AudioContext before a gesture, and the
+        old code only created it mid-typing (after async font waits),
+        which left it suspended/silent on some browsers. */
+    function unlockAudio() {
+        try { _ensureAudio(); } catch (e) { /* silent fail */ }
+    }
+
+    /** Route key clicks into a MediaStream the Recorder can mux with
+        the canvas video track. Returns the stream (or null). */
+    function startRecordingAudio() {
+        try {
+            if (!_ensureAudio()) return null;
+            if (!recDest) recDest = audioCtx.createMediaStreamDestination();
+            masterGain.connect(recDest);
+            return recDest.stream;
+        } catch (e) { return null; }
+    }
+
+    function stopRecordingAudio() {
+        try {
+            if (recDest && masterGain) masterGain.disconnect(recDest);
+        } catch (e) { /* already disconnected */ }
+        recDest = null;
+    }
+
+    function _playKeySound(ch) {
+        // Space bar and punctuation sit deeper/lighter than letters.
+        let freq = 1800 + Math.random() * 900;   // band-pass centre (Hz)
+        let vol  = 0.16;
+        if (ch === ' ')      { freq = 700 + Math.random() * 300; vol = 0.20; }
+        else if (ch === '\t') { freq = 1200 + Math.random() * 400; vol = 0.16; }
+        else if (ch && '.,;:()[]{}<>'.includes(ch)) { freq = 2200 + Math.random() * 700; vol = 0.11; }
+        _click(freq, vol, 0.045, ch === ' ');
+    }
+
+    function _playEnterSound() {
+        _click(520 + Math.random() * 160, 0.22, 0.07, true);
     }
 
     function _playBackspaceSound() {
-        _sound(300 + Math.random() * 100, 'sine', 0.022, 0.04);
+        _click(950 + Math.random() * 250, 0.15, 0.04, false);
     }
 
-    function _sound(freq, type, gain, dur) {
+    function _click(freq, vol, dur, thock) {
         try {
-            if (!audioCtx) {
-                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-            }
-            if (audioCtx.state === 'suspended') audioCtx.resume();
+            if (!_ensureAudio()) return;
 
-            const osc = audioCtx.createOscillator();
-            const gn  = audioCtx.createGain();
-            const now = audioCtx.currentTime;
+            // Throttle: at 150-200 chars/sec a node per char crackles
+            // and churns the GC. Real keyboards blur into one texture.
+            const nowMs = performance.now();
+            if (nowMs - lastSoundAt < 24) return;
+            lastSoundAt = nowMs;
 
-            osc.connect(gn);
-            gn.connect(audioCtx.destination);
-            osc.frequency.setValueAtTime(freq, now);
-            osc.type = type;
-            gn.gain.setValueAtTime(gain, now);
-            gn.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-            osc.start(now);
-            osc.stop(now + dur);
+            const t = audioCtx.currentTime;
+            const src = audioCtx.createBufferSource();
+            src.buffer = noiseBuffer;
+            src.playbackRate.value = 0.9 + Math.random() * 0.2;
+
+            const bp = audioCtx.createBiquadFilter();
+            bp.type = 'bandpass';
+            bp.frequency.value = freq;
+            bp.Q.value = thock ? 1.1 : 1.8;
+
+            const gn = audioCtx.createGain();
+            gn.gain.setValueAtTime(vol, t);
+            gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+            src.connect(bp); bp.connect(gn); gn.connect(masterGain);
+            src.start(t, Math.random() * 0.05, dur + 0.02);
         } catch (e) { /* silent fail */ }
     }
 
@@ -435,6 +511,7 @@ const TypingEngine = (function () {
     }
 
     // ---- Public API ----
-    return { configure, load, play, pause, stop, getState };
+    return { configure, load, play, pause, stop, getState,
+             unlockAudio, startRecordingAudio, stopRecordingAudio };
 
 })();

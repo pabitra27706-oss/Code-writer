@@ -13,6 +13,9 @@ const EditorUI = (function () {
     let statusLanguage = null;
     let statusLines    = null;
     let tabName        = null;
+    let breadcrumbFileEl   = null;
+    let breadcrumbSymbolEl = null;
+    let breadcrumbSepEl    = null;
     let tabIcon        = null;
     let editorWindow   = null;
     let minimapEl      = null;
@@ -24,6 +27,19 @@ const EditorUI = (function () {
     let currentTheme       = 'tokyo-night';
     let currentCursorStyle = 'line';
     let showMinimap        = false;
+
+    // Cached line DOM (index = lineNumber - 1). The old code ran
+    // querySelectorAll('.code-line') twice *per keystroke* — at
+    // 200 chars/sec on a 500-line file that's ~100k DOM queries/sec.
+    let lineEls        = [];
+    let lineContentEls = [];
+    let activeLineEl   = null;
+
+    // VS Code behaviour: solid caret while typing, blinking only when
+    // idle/paused/finished. Previously every rebuilt cursor span was
+    // created with .blink, so it flashed on each keystroke and
+    // restarted its blink animation 200x/sec.
+    let cursorBlinking = true;
 
     // ---- Language display names ----
     const LANGUAGE_NAMES = {
@@ -127,6 +143,9 @@ const EditorUI = (function () {
         statusLines    = document.getElementById('statusLines');
         tabName        = document.getElementById('tabName');
         tabIcon        = document.getElementById('tabIcon');
+        breadcrumbFileEl   = document.getElementById('breadcrumbFile');
+        breadcrumbSymbolEl = document.getElementById('breadcrumbSymbol');
+        breadcrumbSepEl    = document.getElementById('breadcrumbSep');
         editorWindow   = document.getElementById('editorWindow');
         minimapEl      = document.getElementById('editorMinimap');
         minimapCanvas  = document.getElementById('minimapCanvas');
@@ -140,12 +159,17 @@ const EditorUI = (function () {
     function reset() {
         if (!codeArea) return;
         codeArea.innerHTML = '';
+        lineEls = [];
+        lineContentEls = [];
+        activeLineEl = null;
+        cursorBlinking = true;
         currentLineCount = 0;
         _addLineDOM(1);
         updateCursor(1, 1);
         updateEditorHeight();
         if (editorBody) editorBody.scrollTop = 0;
         if (statusLines) statusLines.textContent = '0 lines';
+        setBreadcrumbSymbol('');
     }
 
     // ---- Add line to DOM ----
@@ -169,17 +193,25 @@ const EditorUI = (function () {
         lineDiv.appendChild(contentSpan);
         codeArea.appendChild(lineDiv);
 
+        lineEls[lineNumber - 1] = lineDiv;
+        lineContentEls[lineNumber - 1] = contentSpan;
+
         currentLineCount = lineNumber;
         return contentSpan;
     }
 
-    // ---- Get line content element ----
+    // ---- Get line content element (O(1), cached) ----
     function getLineContent(lineNumber) {
-        const lineDivs = codeArea.querySelectorAll('.code-line');
-        if (lineNumber >= 1 && lineNumber <= lineDivs.length) {
-            return lineDivs[lineNumber - 1].querySelector('.line-content');
+        return lineContentEls[lineNumber - 1] || null;
+    }
+
+    function _markActive(lineNumber) {
+        const el = lineEls[lineNumber - 1];
+        if (activeLineEl && activeLineEl !== el) {
+            activeLineEl.classList.remove('active-line');
         }
-        return null;
+        if (el) el.classList.add('active-line');
+        activeLineEl = el || activeLineEl;
     }
 
     // ---- Set line HTML — standard ----
@@ -189,18 +221,9 @@ const EditorUI = (function () {
             contentEl = addLine(lineNumber);
         }
 
-        const lineDivs = codeArea.querySelectorAll('.code-line');
-        lineDivs.forEach(d => d.classList.remove('active-line'));
-        if (lineDivs[lineNumber - 1]) {
-            lineDivs[lineNumber - 1].classList.add('active-line');
-        }
+        _markActive(lineNumber);
 
-        if (showCursor) {
-            const cursorChar = _getCursorChar();
-            contentEl.innerHTML = html + `<span class="cursor blink">${cursorChar}</span>`;
-        } else {
-            contentEl.innerHTML = html;
-        }
+        contentEl.innerHTML = showCursor ? html + _cursorHTML() : html;
     }
 
     // ---- Set line HTML — with ghost suggestion text ---- NEW
@@ -210,16 +233,9 @@ const EditorUI = (function () {
             contentEl = addLine(lineNumber);
         }
 
-        const lineDivs = codeArea.querySelectorAll('.code-line');
-        lineDivs.forEach(d => d.classList.remove('active-line'));
-        if (lineDivs[lineNumber - 1]) {
-            lineDivs[lineNumber - 1].classList.add('active-line');
-        }
+        _markActive(lineNumber);
 
-        const cursorChar = _getCursorChar();
-        const cursorHTML = showCursor
-            ? `<span class="cursor blink">${cursorChar}</span>`
-            : '';
+        const cursorHTML = showCursor ? _cursorHTML() : '';
 
         // Order: typed content → cursor → ghost suggestion
         contentEl.innerHTML = html + cursorHTML + (ghostHTML || '');
@@ -230,8 +246,27 @@ const EditorUI = (function () {
             case 'block':     return '█';
             case 'underline': return '_';
             case 'line':
-            default:          return '|';
+            default:          return ''; // drawn as a CSS bar (see editor.css)
         }
+    }
+
+    function _cursorClass() {
+        const base = cursorBlinking ? 'cursor blink' : 'cursor';
+        const style = currentCursorStyle === 'block' ? 'cursor-block'
+                    : currentCursorStyle === 'underline' ? 'cursor-underline'
+                    : 'cursor-line';
+        return base + ' ' + style;
+    }
+
+    function _cursorHTML() {
+        return `<span class="${_cursorClass()}">${_getCursorChar()}</span>`;
+    }
+
+    function _makeCursorEl() {
+        const span = document.createElement('span');
+        span.className = _cursorClass();
+        span.textContent = _getCursorChar();
+        return span;
     }
 
     // ---- Cursor management ----
@@ -248,19 +283,18 @@ const EditorUI = (function () {
             const ghost = contentEl.querySelector('.suggestion-ghost');
             if (ghost) ghost.remove();
 
-            const cursorSpan = document.createElement('span');
-            cursorSpan.className = 'cursor blink';
-            cursorSpan.textContent = _getCursorChar();
-            contentEl.appendChild(cursorSpan);
+            contentEl.appendChild(_makeCursorEl());
         }
     }
 
     function setCursorSolid() {
+        cursorBlinking = false;
         const cursor = codeArea ? codeArea.querySelector('.cursor') : null;
         if (cursor) cursor.classList.remove('blink');
     }
 
     function setCursorBlink() {
+        cursorBlinking = true;
         const cursor = codeArea ? codeArea.querySelector('.cursor') : null;
         if (cursor) cursor.classList.add('blink');
     }
@@ -276,20 +310,38 @@ const EditorUI = (function () {
             );
             editorWindow.classList.add('cursor-style-' + currentCursorStyle);
         }
+        // Rebuild the caret element: line style is an empty CSS-bar
+        // span, block/underline carry glyphs — textContent alone
+        // can't switch between those shapes.
         const cursor = codeArea ? codeArea.querySelector('.cursor') : null;
-        if (cursor) cursor.textContent = _getCursorChar();
+        if (cursor) cursor.replaceWith(_makeCursorEl());
     }
 
     // ---- Font size ----
+    const FONT_SIZE_CLASSES = [
+        'font-size-xsmall',
+        'font-size-small',
+        'font-size-medium',
+        'font-size-large',
+        'font-size-xlarge',
+        'font-size-xxlarge'
+    ];
+
     function setFontSize(size) {
         if (!editorWindow) return;
-        editorWindow.classList.remove(
-            'font-size-small',
-            'font-size-medium',
-            'font-size-large',
-            'font-size-xlarge'
-        );
+        editorWindow.classList.remove(...FONT_SIZE_CLASSES);
         editorWindow.classList.add('font-size-' + size);
+    }
+
+    // ---- Breadcrumb (VS Code file › symbol) ----
+    function setBreadcrumbSymbol(symbol) {
+        if (breadcrumbSymbolEl) {
+            breadcrumbSymbolEl.textContent = symbol || '';
+            breadcrumbSymbolEl.style.display = symbol ? '' : 'none';
+        }
+        if (breadcrumbSepEl) {
+            breadcrumbSepEl.style.display = symbol ? '' : 'none';
+        }
     }
 
     // ---- Status bar ----
@@ -314,6 +366,7 @@ const EditorUI = (function () {
     // ---- File name & icon ----
     function setFileName(name) {
         if (tabName) tabName.textContent = name;
+        if (breadcrumbFileEl) breadcrumbFileEl.textContent = name;
         if (tabIcon) {
             const ext = name.includes('.')
                 ? name.split('.').pop().toLowerCase()
@@ -350,8 +403,12 @@ const EditorUI = (function () {
         const W = minimapEl.offsetWidth || 80;
         const H = editorBody ? editorBody.offsetHeight : 400;
 
-        minimapCanvas.width  = W;
-        minimapCanvas.height = H;
+        // Resizing a canvas clears + reallocates it; only do so when
+        // the size actually changed (this runs on every keystroke).
+        if (minimapCanvas.width !== W || minimapCanvas.height !== H) {
+            minimapCanvas.width  = W;
+            minimapCanvas.height = H;
+        }
 
         minimapCtx.clearRect(0, 0, W, H);
         minimapCtx.fillStyle = 'rgba(0,0,0,0.2)';
@@ -471,6 +528,7 @@ const EditorUI = (function () {
         setCursorBlink,
         setCursorStyle,
         setFontSize,
+        setBreadcrumbSymbol,
         updateCursor,
         setLanguage,
         updateLineCount,

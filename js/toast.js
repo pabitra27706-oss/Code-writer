@@ -32,19 +32,26 @@ const Toast = (function() {
    * @param {number} duration — ms, 0 = persistent
    * @param {string} title — optional bold title
    */
+  // Messages can contain error text / file names — escape before
+  // innerHTML so a crafted code sample can't inject markup.
+  function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   function show(message, type = 'info', duration = 3500, title = '') {
     if (!container) init();
-    
+
     const icon = ICONS[type] || ICONS.info;
-    
+
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}`;
-    
+
     toast.innerHTML = `
             <span class="toast-icon">${icon}</span>
             <span class="toast-message">
-                ${title ? `<strong>${title}</strong>` : ''}
-                ${message}
+                ${title ? `<strong>${esc(title)}</strong>` : ''}
+                ${esc(message)}
             </span>
             <button class="toast-close" aria-label="Close">×</button>
             ${duration > 0 ? `<div class="toast-progress" style="animation-duration:${duration}ms"></div>` : ''}
@@ -147,13 +154,13 @@ const Toast = (function() {
                         font-size: 15px;
                         color: #e6edf3;
                         font-weight: 600;
-                    ">${title}</h3>
+                    ">${esc(title)}</h3>
                     <p style="
                         margin: 0 0 20px;
                         font-size: 13px;
                         color: #8b949e;
                         line-height: 1.5;
-                    ">${message}</p>
+                    ">${esc(message)}</p>
                     <div style="display:flex; gap:10px; justify-content:flex-end;">
                         <button id="confirmNo" style="
                             padding: 8px 18px;
@@ -182,22 +189,23 @@ const Toast = (function() {
             `;
       
       document.body.appendChild(overlay);
-      
-      overlay.querySelector('#confirmYes').addEventListener('click', () => {
-        document.body.removeChild(overlay);
-        resolve(true);
-      });
-      
-      overlay.querySelector('#confirmNo').addEventListener('click', () => {
-        document.body.removeChild(overlay);
-        resolve(false);
-      });
-      
+
+      const close = (val) => {
+        document.removeEventListener('keydown', onKey, true);
+        if (overlay.parentNode) document.body.removeChild(overlay);
+        resolve(val);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(false); }
+        if (e.key === 'Enter')  { e.preventDefault(); close(true); }
+      };
+      document.addEventListener('keydown', onKey, true);
+
+      overlay.querySelector('#confirmYes').addEventListener('click', () => close(true));
+      overlay.querySelector('#confirmNo').addEventListener('click', () => close(false));
+
       overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) {
-          document.body.removeChild(overlay);
-          resolve(false);
-        }
+        if (e.target === overlay) close(false);
       });
     });
   }
