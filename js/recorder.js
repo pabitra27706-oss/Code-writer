@@ -3,7 +3,7 @@
    Canvas-based video recorder with:
    - 8 themes
    - 10 backgrounds
-   - 5 aspect ratios / orientations
+   - 6 aspect ratios / orientations
    - Watermark / branding
    - Minimap
    - Cursor styles
@@ -84,6 +84,7 @@ const Recorder = (function () {
         'landscape-16-9':  { w: 1920, h: 1080, label: '16:9 Landscape'  },
         'square-1-1':      { w: 1080, h: 1080, label: '1:1 Square'       },
         'portrait-4-5':    { w: 1080, h: 1350, label: '4:5 Portrait'     },
+        'portrait-3-4':    { w: 1080, h: 1440, label: '3:4 Portrait'     },
         'landscape-4-3':   { w: 1440, h: 1080, label: '4:3 Landscape'    },
     };
 
@@ -112,6 +113,15 @@ const Recorder = (function () {
             recommended: 'High-end devices',
             warning:     '4K uses high memory and may lag or fail on mobile.'
         }
+    };
+
+    // Code text is normalized to a 24 px Medium font at 1080p.
+    // The other choices retain the same proportions at every output size.
+    const CODE_FONT_SIZE_SCALES = {
+        small:  0.75,
+        medium: 1,
+        large:  1.25,
+        xlarge: 1.5
     };
 
     // ============================================================
@@ -156,6 +166,7 @@ const Recorder = (function () {
         format:     'webm',
         quality:    '1080p',
         aspect:     'portrait-9-16',
+        fontSize:   'medium',
         background: 'solid-black',
         customBgColor: '#000000',
         theme:      'tokyo-night',
@@ -175,6 +186,9 @@ const Recorder = (function () {
     let charW       = 0;
     let maxCharsPerRow = 0;
     let visibleRows = 0;
+    let lineRowCounts = [];
+    let lineStartRows = [];
+    let fullDocumentRows = 0;
 
     // Animation state (synced from app.js)
     let state = {
@@ -240,8 +254,9 @@ const Recorder = (function () {
                 config.aspect = opts.aspect;
             }
 
-            // Compute dimensions from aspect + quality scale
-            _computeDimensions();
+            if (opts.fontSize && CODE_FONT_SIZE_SCALES[opts.fontSize]) {
+                config.fontSize = opts.fontSize;
+            }
 
             if (opts.format)      config.format      = opts.format;
             if (opts.fps)         config.fps         = opts.fps;
@@ -252,6 +267,9 @@ const Recorder = (function () {
             if (opts.showMinimap !== undefined) config.showMinimap = opts.showMinimap;
             if (opts.watermark)   config.watermark   = { ...config.watermark, ...opts.watermark };
         }
+
+        // Dimensions always follow the current aspect and quality.
+        _computeDimensions();
 
         // Load theme colors
         C = ThemeEngine.getCanvasColors(config.theme);
@@ -265,6 +283,13 @@ const Recorder = (function () {
 
         computeLayout();
         measureChar();
+
+        // A canvas created before the webfont arrives must be measured again.
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(() => {
+                if (canvas && !recording) measureChar();
+            }).catch(() => { /* non-critical */ });
+        }
     }
 
     function _computeDimensions() {
@@ -272,7 +297,7 @@ const Recorder = (function () {
         const quality = config.quality;
 
         // Scale factor based on quality
-        const scaleMap = { '1080p': 1.0, '2k': 1.333, '4k': 2.0 };
+        const scaleMap = { '1080p': 1.0, '2k': 4 / 3, '4k': 2.0 };
         const scale    = scaleMap[quality] || 1.0;
 
         config.width  = Math.round(aspect.w * scale);
@@ -286,65 +311,73 @@ const Recorder = (function () {
         const W = config.width;
         const H = config.height;
 
-        // Scale factor relative to 1920 height baseline
-        const s = H / 1920;
-
-        // For landscape, use width as baseline instead
-        const isLandscape = W > H;
-        const sBase = isLandscape ? W / 1920 : s;
+        // Every ratio uses the same normalized 1080p reference. In
+        // particular, landscape output no longer gets a different font scale.
+        const s = Math.min(W, H) / 1080;
+        const fontScale = CODE_FONT_SIZE_SCALES[config.fontSize] || 1;
+        const codePadTop = r(18 * fontScale * s);
 
         L = {
-            W, H, s: sBase,
+            W, H, s,
 
-            titleH:      r(Math.max(32, 44 * sBase)),
-            titlePadX:   r(14 * sBase),
-            dotR:        r(Math.max(4, 6.5 * sBase)),
-            dotGap:      r(Math.max(5, 8 * sBase)),
-            titleFont:   r(Math.max(10, 13 * sBase)),
+            titleH:      r(44 * s),
+            titlePadX:   r(14 * s),
+            dotR:        r(6.5 * s),
+            dotGap:      r(8 * s),
+            titleFont:   r(13 * s),
 
-            tabH:        r(Math.max(28, 38 * sBase)),
-            tabPadX:     r(Math.max(10, 16 * sBase)),
-            tabFont:     r(Math.max(11, 14 * sBase)),
-            tabAccent:   Math.max(2, r(2.5 * sBase)),
+            tabH:        r(38 * s),
+            tabPadX:     r(16 * s),
+            tabFont:     r(14 * s),
+            tabAccent:   r(2.5 * s),
 
-            fontSize:    r(Math.max(14, 24 * sBase)),
-            lineH:       r(Math.max(24, 40 * sBase)),
-            lineNumPadR: r(Math.max(16, 28 * sBase)),
-            codePadTop:  r(Math.max(10, 18 * sBase)),
-            codePadR:    r(Math.max(8, 14 * sBase)),
+            fontSize:    r(24 * fontScale * s),
+            lineH:       r(40 * fontScale * s),
+            lineNumPadR: r(28 * s),
+            lineNumGap:  r(10 * s),
+            codePadTop:  codePadTop,
+            codePadBottom: codePadTop,
+            codePadR:    r(14 * s),
 
-            sbW:         r(Math.max(6, 10 * sBase)),
-            sbPad:       r(Math.max(2, 3 * sBase)),
-            sbMinThumb:  r(Math.max(20, 32 * sBase)),
+            sbW:         r(10 * s),
+            sbPad:       r(3 * s),
+            sbMinThumb:  r(32 * s),
 
-            mmW:         config.showMinimap ? r(Math.max(48, 72 * sBase)) : 0,
+            mmW:         config.showMinimap ? r(72 * s) : 0,
 
-            statusH:     r(Math.max(20, 26 * sBase)),
-            statusFont:  r(Math.max(9, 12 * sBase)),
-            statusPadX:  r(Math.max(10, 14 * sBase)),
+            statusH:     r(26 * s),
+            statusFont:  r(12 * s),
+            statusPadX:  r(14 * s),
 
-            watermarkFont: r(Math.max(14, 22 * sBase)),
-            watermarkPad:  r(Math.max(16, 28 * sBase)),
+            watermarkFont: r(22 * s),
+            watermarkPad:  r(28 * s),
+
+            cursorWidth: Math.max(1, r(2.2 * s)),
+            cursorInset: r(2 * s),
 
             // Computed later
-            lineNumW:  0,
-            codeAreaY: 0,
-            codeAreaH: 0,
-            codeX:     0,
-            codeW:     0,
-            statusY:   0,
+            lineNumW:     0,
+            codeAreaY:    0,
+            codeAreaH:    0,
+            codeX:        0,
+            codeW:        0,
+            codeRight:    0,
+            codeViewportW: 0,
+            statusY:      0,
         };
 
         L.codeAreaY = L.titleH + L.tabH;
-        L.codeAreaH = H - L.codeAreaY - L.statusH;
+        L.codeAreaH = Math.max(1, H - L.codeAreaY - L.statusH);
         L.statusY   = H - L.statusH;
+        L.codeViewportW = Math.max(1, W - L.sbW - L.mmW);
+        L.codeRight = L.codeViewportW - L.codePadR;
     }
 
     function measureChar() {
         ctx.font = `${L.fontSize}px ${config.fontFamily}`;
         const sample = 'MMMMMMMMMM';
-        charW = ctx.measureText(sample).width / sample.length;
-        if (charW <= 0) charW = L.fontSize * 0.601;
+        const measured = ctx.measureText(sample).width / sample.length;
+        charW = measured > 0 ? measured : L.fontSize * 0.6;
         recalcCodeMetrics();
     }
 
@@ -353,14 +386,92 @@ const Recorder = (function () {
             ? Math.max(2, String(state.parsedData.lines.length).length)
             : 2;
 
-        L.lineNumW = r(digits * charW + L.lineNumPadR + 10 * L.s);
+        L.lineNumW = r(digits * charW + L.lineNumPadR + L.lineNumGap);
         L.codeX    = L.lineNumW;
-        L.codeW    = L.W - L.lineNumW - L.codePadR - L.sbW - L.mmW;
+        L.codeW    = Math.max(1, L.codeRight - L.codeX);
         maxCharsPerRow = Math.max(1, Math.floor(L.codeW / charW));
-        visibleRows    = Math.max(1, Math.floor((L.codeAreaH - L.codePadTop * 2) / L.lineH));
+        visibleRows    = Math.max(1, Math.floor(
+            (L.codeAreaH - L.codePadTop - L.codePadBottom) / L.lineH
+        ));
+
+        rebuildLineRowCache();
+        if (state.parsedData) calcScroll();
     }
 
     function r(v) { return Math.round(v); }
+
+    // All wrapping, cursor, scrolling, and scrollbar calculations use these
+    // cached logical rows. A line always occupies at least one row, including
+    // an empty line. The current cursor can occupy an additional row when a
+    // line ends exactly on a wrap boundary.
+    function rebuildLineRowCache() {
+        const lines = state.parsedData ? state.parsedData.lines : [];
+        lineRowCounts = lines.map(line => Math.max(1, Math.ceil(
+            Math.max(0, line.charCount) / maxCharsPerRow
+        )));
+        lineStartRows = [];
+        fullDocumentRows = 0;
+
+        for (let i = 0; i < lines.length; i++) {
+            lineStartRows.push(fullDocumentRows);
+            fullDocumentRows += lineRowCounts[i];
+        }
+    }
+
+    function getLineStartRow(lineIndex) {
+        if (lineStartRows[lineIndex] !== undefined) return lineStartRows[lineIndex];
+
+        let row = 0;
+        const lines = state.parsedData ? state.parsedData.lines : [];
+        for (let i = 0; i < lineIndex && i < lines.length; i++) {
+            row += Math.max(1, Math.ceil(
+                Math.max(0, lines[i].charCount) / maxCharsPerRow
+            ));
+        }
+        return row;
+    }
+
+    function getCursorPosition(charCount) {
+        if (!state.parsedData || !state.parsedData.lines.length) return null;
+
+        const lines = state.parsedData.lines;
+        const lineIndex = Math.max(0, Math.min(
+            state.currentLine, lines.length - 1
+        ));
+        const line = lines[lineIndex];
+        const requested = charCount === undefined ? state.currentChar : charCount;
+        const chars = Math.max(0, Math.min(
+            Math.floor(requested), line.charCount
+        ));
+        const startRow = getLineStartRow(lineIndex);
+        const rowInLine = Math.floor(chars / maxCharsPerRow);
+
+        return {
+            lineIndex,
+            chars,
+            startRow,
+            rowInLine,
+            col: chars % maxCharsPerRow,
+            row: startRow + rowInLine
+        };
+    }
+
+    function getDocumentRowCount() {
+        let rows = fullDocumentRows;
+        const cursor = getCursorPosition();
+        if (cursor && cursor.row >= rows) rows = cursor.row + 1;
+        return Math.max(1, rows);
+    }
+
+    function getLineRenderRowCount(lineIndex) {
+        const rows = lineRowCounts[lineIndex] || 1;
+        if (lineIndex !== state.currentLine) return rows;
+
+        const cursor = getCursorPosition();
+        return cursor && cursor.lineIndex === lineIndex
+            ? Math.max(rows, cursor.rowInLine + 1)
+            : rows;
+    }
 
     // ============================================================
     // STATE MANAGEMENT
@@ -393,25 +504,18 @@ const Recorder = (function () {
     function setComplete(v) { typingDone = v; }
 
     function calcScroll() {
-        if (!state.parsedData) return;
+        const cursor = getCursorPosition();
+        if (!cursor) return;
 
-        const lines = state.parsedData.lines;
-        let rows    = 0;
+        const margin = Math.min(
+            Math.max(2, Math.floor(visibleRows * 0.18)),
+            Math.max(0, visibleRows - 1)
+        );
+        const needed = cursor.row - (visibleRows - margin - 1);
+        const maxScroll = Math.max(0, getDocumentRowCount() - visibleRows);
 
-        for (let i = 0; i <= state.currentLine && i < lines.length; i++) {
-            if (i < state.currentLine) {
-                rows += Math.max(1, Math.ceil(
-                    Math.max(1, lines[i].charCount) / maxCharsPerRow
-                ));
-            } else {
-                rows += Math.floor(state.currentChar / maxCharsPerRow) + 1;
-            }
-        }
-
-        const margin = Math.max(3, Math.floor(visibleRows * 0.18));
-        const needed = rows - (visibleRows - margin);
         if (needed > state.scrollOffset) state.scrollOffset = needed;
-        if (state.scrollOffset < 0)      state.scrollOffset = 0;
+        state.scrollOffset = Math.max(0, Math.min(state.scrollOffset, maxScroll));
     }
 
     // ============================================================
@@ -424,9 +528,18 @@ const Recorder = (function () {
                 return;
             }
 
-            // Wait for fonts
+            // Wait for the actual canvas font, then remeasure character cells.
+            // This is required even when init() ran before JetBrains Mono loaded.
             try {
-                await document.fonts.load(`${L.fontSize}px "JetBrains Mono"`);
+                if (document.fonts) {
+                    if (document.fonts.load) {
+                        await Promise.all([
+                            document.fonts.load(`400 ${L.fontSize}px "JetBrains Mono"`),
+                            document.fonts.load(`italic 400 ${L.fontSize}px "JetBrains Mono"`)
+                        ]);
+                    }
+                    if (document.fonts.ready) await document.fonts.ready;
+                }
             } catch (e) { /* non-critical */ }
 
             measureChar();
@@ -719,48 +832,41 @@ const Recorder = (function () {
         if (!state.parsedData) return;
 
         const lines = state.parsedData.lines;
+        const cursor = getCursorPosition();
 
         ctx.save();
         ctx.beginPath();
-        ctx.rect(0, L.codeAreaY, L.W - L.sbW - L.mmW, L.codeAreaH);
+        ctx.rect(0, L.codeAreaY, L.codeViewportW, L.codeAreaH);
         ctx.clip();
 
-        let visRow = 0;
-
-        for (let li = 0; li < lines.length; li++) {
+        for (let li = 0; li < lines.length && li <= state.currentLine; li++) {
             const line = lines[li];
-            const rows = Math.max(1, Math.ceil(
-                Math.max(1, line.charCount) / maxCharsPerRow
-            ));
+            const startRow = getLineStartRow(li);
+            const rows = getLineRenderRowCount(li);
 
-            // Skip rows above viewport
-            if (visRow + rows <= smoothScroll - 1) {
-                visRow += rows;
-                continue;
-            }
+            // Use the same row coordinates as rendering and scrolling. During
+            // easing, a fractional row may be partially visible; at rest the
+            // strict bounds prevent clipped slivers at either edge.
+            if (startRow + rows <= smoothScroll) continue;
+            if (startRow >= smoothScroll + visibleRows) break;
 
-            const firstOff = visRow - smoothScroll;
-            if (firstOff >= visibleRows + 2) break;
+            const firstOff = startRow - smoothScroll;
+            const show = li < state.currentLine
+                ? line.charCount
+                : (cursor && cursor.lineIndex === li ? cursor.chars : 0);
 
-            // How many chars to show on this line
-            let show;
-            if      (li < state.currentLine) show = line.charCount;
-            else if (li === state.currentLine) show = state.currentChar;
-            else break;
-
-            // Current line highlight
-            if (li === state.currentLine) {
-                const curRow = Math.floor(state.currentChar / maxCharsPerRow);
-                const hlOff  = firstOff + curRow;
-                if (hlOff >= -1 && hlOff < visibleRows + 1) {
+            // Highlight the physical row containing the shared cursor position.
+            if (li === state.currentLine && cursor && cursor.lineIndex === li) {
+                const hlOff = cursor.row - smoothScroll;
+                if (hlOff > -1 && hlOff < visibleRows) {
                     const hlY = L.codeAreaY + L.codePadTop + hlOff * L.lineH;
                     ctx.fillStyle = C.currentLine || 'rgba(255,255,255,0.04)';
-                    ctx.fillRect(0, hlY, L.W, L.lineH);
+                    ctx.fillRect(0, hlY, L.codeViewportW, L.lineH);
                 }
             }
 
-            // Line number
-            if (firstOff >= -1 && firstOff < visibleRows + 1) {
+            // Line number belongs to the first row of a wrapped logical line.
+            if (firstOff > -1 && firstOff < visibleRows) {
                 const lnY = L.codeAreaY + L.codePadTop + firstOff * L.lineH + L.lineH / 2;
                 ctx.fillStyle    = (li === state.currentLine)
                     ? (C.lineNumActive || '#c0caf5')
@@ -772,15 +878,8 @@ const Recorder = (function () {
                 ctx.textAlign = 'left';
             }
 
-            // Render tokens
-            renderTokens(line.tokens, show, visRow);
-
-            // Cursor on current line
-            if (li === state.currentLine) {
-                drawCursor(show, visRow);
-            }
-
-            visRow += rows;
+            renderTokens(line.tokens, show, startRow);
+            if (li === state.currentLine) drawCursor(show);
         }
 
         ctx.restore();
@@ -790,53 +889,46 @@ const Recorder = (function () {
         if (maxChars <= 0 || !tokens) return;
 
         let drawn = 0;
-        let x     = L.codeX;
-        let row   = 0;
-        const colorStack = [C.text || '#a9b1d6'];
-        let isItalic = false;
+        const colorStack = [{ color: C.text || '#a9b1d6', italic: false }];
 
         ctx.font         = `${L.fontSize}px ${config.fontFamily}`;
+        ctx.textAlign    = 'left';
         ctx.textBaseline = 'middle';
 
         for (let i = 0; i < tokens.length && drawn < maxChars; i++) {
             const tk = tokens[i];
 
             if (tk.type === 'open') {
-                const cls   = _hljsClass(tk.value);
+                const cls = _hljsClass(tk.value);
                 const color = cls ? (syntaxColorMap[cls] || C.text) : C.text;
-                colorStack.push(color);
-                if (cls === 'comment') isItalic = true;
+                colorStack.push({ color, italic: cls === 'comment' });
 
             } else if (tk.type === 'close') {
                 if (colorStack.length > 1) colorStack.pop();
-                isItalic = colorStack.some((_, idx) => {
-                    // check if any open comment tag remains
-                    return false; // simplified — italic handled per token
-                });
 
             } else if (tk.type === 'text') {
-                const off = startRow + row - smoothScroll;
+                // Derive both coordinates from the character index. This is
+                // the inverse of getCursorPosition() and avoids the old
+                // right-edge condition that wrapped at a different column.
+                const rowInLine = Math.floor(drawn / maxCharsPerRow);
+                const col = drawn % maxCharsPerRow;
+                const off = startRow + rowInLine - smoothScroll;
 
-                if (off >= -1 && off < visibleRows + 2) {
+                if (off > -1 && off < visibleRows) {
+                    const x = L.codeX + col * charW;
                     const y = L.codeAreaY + L.codePadTop + off * L.lineH + L.lineH / 2;
-
-                    // Check if in comment (italic)
-                    const inComment = colorStack[colorStack.length - 1] === (C.comment || '#565f89');
+                    const style = colorStack[colorStack.length - 1];
+                    const inComment = colorStack.some(item => item.italic);
                     const fontStyle = inComment ? 'italic ' : '';
 
                     ctx.font      = `${fontStyle}${L.fontSize}px ${config.fontFamily}`;
-                    ctx.fillStyle = colorStack[colorStack.length - 1] || C.text;
-                    ctx.fillText(tk.char, x, y);
+                    ctx.fillStyle = style.color || C.text || '#a9b1d6';
+                    // A tab occupies one deterministic monospace cell here;
+                    // drawing it as a space prevents an unpredictable advance.
+                    ctx.fillText(tk.char === '\t' ? ' ' : tk.char, x, y);
                 }
 
-                x += charW;
                 drawn++;
-
-                // Word wrap
-                if (x + charW > L.W - L.codePadR - L.sbW - L.mmW) {
-                    x = L.codeX;
-                    row++;
-                }
             }
         }
     }
@@ -844,12 +936,12 @@ const Recorder = (function () {
     // ============================================================
     // CURSOR
     // ============================================================
-    function drawCursor(chars, startRow) {
-        const row  = Math.floor(chars / maxCharsPerRow);
-        const col  = chars % maxCharsPerRow;
-        const off  = startRow + row - smoothScroll;
+    function drawCursor(chars) {
+        const cursor = getCursorPosition(chars);
+        if (!cursor) return;
 
-        if (off < -1 || off >= visibleRows + 1) return;
+        const off = cursor.row - smoothScroll;
+        if (off <= -1 || off >= visibleRows) return;
 
         // Blink when done
         const blink = typingDone
@@ -857,14 +949,17 @@ const Recorder = (function () {
             : true;
         if (!blink) return;
 
-        const x  = L.codeX + col * charW;
+        const x  = L.codeX + cursor.col * charW;
         const y  = L.codeAreaY + L.codePadTop + off * L.lineH;
         const cColor = C.cursor || '#c0caf5';
+        const inset = L.cursorInset;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
 
         switch (config.cursorStyle) {
             case 'block': {
                 ctx.fillStyle = _hexAlpha(cColor, 0.35);
-                ctx.fillRect(x, y + r(2 * L.s), charW, L.lineH - r(4 * L.s));
+                ctx.fillRect(x, y + inset, charW, L.lineH - inset * 2);
                 // Draw char under cursor in editor color
                 ctx.fillStyle = cColor;
                 ctx.font         = `${L.fontSize}px ${config.fontFamily}`;
@@ -873,16 +968,17 @@ const Recorder = (function () {
                 break;
             }
             case 'underline': {
-                const uh = Math.max(2, r(2.5 * L.s));
+                const uh = Math.max(1, r(2.5 * L.s));
                 ctx.fillStyle = cColor;
-                ctx.fillRect(x, y + L.lineH - uh - r(2 * L.s), charW, uh);
+                ctx.fillRect(x, y + L.lineH - uh - inset, charW, uh);
                 break;
             }
             case 'line':
             default: {
-                const cw = Math.max(2, r(2.2 * L.s));
                 ctx.fillStyle = cColor;
-                ctx.fillRect(x, y + r(2 * L.s), cw, L.lineH - r(4 * L.s));
+                ctx.fillRect(
+                    x, y + inset, L.cursorWidth, L.lineH - inset * 2
+                );
                 break;
             }
         }
@@ -894,15 +990,8 @@ const Recorder = (function () {
     function drawScrollbar() {
         if (!state.parsedData) return;
 
-        let revRows = 0;
-        const lines = state.parsedData.lines;
-        for (let i = 0; i <= state.currentLine && i < lines.length; i++) {
-            revRows += Math.max(1, Math.ceil(
-                Math.max(1, lines[i].charCount) / maxCharsPerRow
-            ));
-        }
-
-        if (revRows <= visibleRows) return;
+        const totalRows = getDocumentRowCount();
+        if (totalRows <= visibleRows) return;
 
         const tX = L.W - L.sbW - L.mmW;
         const tY = L.codeAreaY;
@@ -911,10 +1000,10 @@ const Recorder = (function () {
         ctx.fillStyle = C.scrollTrack || 'rgba(255,255,255,0.02)';
         ctx.fillRect(tX, tY, L.sbW, tH);
 
-        const ratio  = visibleRows / revRows;
-        const thumbH = Math.max(L.sbMinThumb, tH * ratio);
-        const maxSc  = revRows - visibleRows;
-        const pos    = maxSc > 0 ? smoothScroll / maxSc : 0;
+        const ratio  = visibleRows / totalRows;
+        const thumbH = Math.min(tH, Math.max(L.sbMinThumb, tH * ratio));
+        const maxSc  = totalRows - visibleRows;
+        const pos    = maxSc > 0 ? Math.max(0, Math.min(1, smoothScroll / maxSc)) : 0;
         const thumbY = tY + pos * (tH - thumbH);
 
         ctx.fillStyle = C.scrollThumb || 'rgba(255,255,255,0.10)';
@@ -939,6 +1028,10 @@ const Recorder = (function () {
         const y     = L.codeAreaY;
         const w     = L.mmW;
         const h     = L.codeAreaH;
+        const totalRows = getDocumentRowCount();
+        const rowH = h / totalRows;
+        const pad = r(4 * L.s);
+        const maxWidth = Math.max(1, w - pad * 2);
 
         // Background
         ctx.fillStyle = _hexAlpha(C.editorBar || '#16161e', 0.8);
@@ -946,33 +1039,35 @@ const Recorder = (function () {
 
         // Left border
         ctx.fillStyle = C.titleBorder || '#101014';
-        ctx.fillRect(x, y, 1, h);
+        ctx.fillRect(x, y, Math.max(1, r(L.s)), h);
 
-        const lineH    = Math.max(1, h / Math.max(lines.length, 1));
-        const maxWidth = w - 8;
-
-        // Viewport indicator
-        const viewH  = (visibleRows / lines.length) * h;
-        const viewY  = y + (smoothScroll / Math.max(lines.length, 1)) * h;
+        // The viewport indicator uses wrapped rows, just like the scrollbar.
+        const maxScroll = Math.max(0, totalRows - visibleRows);
+        const viewH = Math.min(h, (visibleRows / totalRows) * h);
+        const viewY = y + (Math.min(smoothScroll, maxScroll) / totalRows) * h;
         ctx.fillStyle = 'rgba(255,255,255,0.06)';
         ctx.fillRect(x, viewY, w, viewH);
 
-        // Mini lines
+        // Mini lines retain their logical-line positions on the wrapped grid.
         lines.forEach((line, i) => {
             if (i > state.currentLine) return;
 
-            const ly = y + i * lineH;
+            const startRow = getLineStartRow(i);
+            const rows = lineRowCounts[i] || 1;
+            const ly = y + startRow * rowH;
+            const lineH = rows * rowH;
             const lw = Math.min(maxWidth, (line.charCount / 60) * maxWidth);
+            const barW = Math.min(maxWidth, Math.max(r(2 * L.s), lw));
 
             ctx.fillStyle = i === state.currentLine
                 ? _hexAlpha(C.tabAccent || '#58a6ff', 0.6)
                 : _hexAlpha(C.text || '#a9b1d6', 0.3);
 
             ctx.fillRect(
-                x + 4,
+                x + pad,
                 ly + lineH * 0.2,
-                Math.max(2, lw),
-                Math.max(1, lineH * 0.6)
+                barW,
+                Math.max(0.5, lineH * 0.6)
             );
         });
     }
@@ -1026,7 +1121,7 @@ const Recorder = (function () {
 
         const tw  = ctx.measureText(wm.text).width;
         const pad = L.watermarkPad;
-        const mid = L.watermarkFont / 2 + 4;
+        const mid = L.watermarkFont / 2 + r(4 * L.s);
 
         let x, y;
         switch (wm.position) {
@@ -1052,7 +1147,10 @@ const Recorder = (function () {
         // Background pill
         const pillPad = r(8 * L.s);
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
-        rrect(x - pillPad, y - mid, tw + pillPad * 2, L.watermarkFont + 8, r(6 * L.s));
+        rrect(
+            x - pillPad, y - mid, tw + pillPad * 2,
+            L.watermarkFont + r(8 * L.s), r(6 * L.s)
+        );
         ctx.fill();
 
         // Text
