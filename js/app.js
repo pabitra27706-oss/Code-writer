@@ -211,12 +211,16 @@
         EditorUI.init();
         EditorUI.reset();
 
+        // Populate browser-dependent recording options before restoring the
+        // saved values, so initialization cannot overwrite the user's choices.
+        setupRecordingOptions();
         loadSettings();
         bindDesktopEvents();
         bindMobileEvents();
         bindSharedEvents();
-        setupRecordingOptions();
         syncAllUI();
+        syncMobileFromDesktop();
+        updateQualityWarning();
         updateCodeMeta();
 
         if (!Recorder.isSupported()) {
@@ -447,11 +451,43 @@
             });
         }
 
+        if (aspectSelect) {
+            aspectSelect.addEventListener('change', () => {
+                syncBothInputs('aspectSelect', 'mobileAspectSelect', aspectSelect.value);
+                saveSettings({ aspect: aspectSelect.value });
+            });
+        }
+
         if (qualitySelect) {
             qualitySelect.addEventListener('change', () => {
                 if ($d('mobileQualitySelect'))
                     $d('mobileQualitySelect').value = qualitySelect.value;
                 updateQualityWarning();
+                saveSettings({ quality: qualitySelect.value });
+            });
+        }
+
+        if (formatSelect) {
+            formatSelect.addEventListener('change', () => {
+                if ($d('mobileFormatSelect'))
+                    $d('mobileFormatSelect').value = formatSelect.value;
+                saveSettings({ format: formatSelect.value });
+            });
+        }
+
+        if (watermarkInput) {
+            watermarkInput.addEventListener('input', () => {
+                if ($d('mobileWatermarkInput'))
+                    $d('mobileWatermarkInput').value = watermarkInput.value;
+                saveSettings();
+            });
+        }
+
+        if (watermarkPos) {
+            watermarkPos.addEventListener('change', () => {
+                if ($d('mobileWatermarkPos'))
+                    $d('mobileWatermarkPos').value = watermarkPos.value;
+                saveSettings();
             });
         }
 
@@ -648,11 +684,44 @@
             });
         }
 
+        const mAspect = $d('mobileAspectSelect');
+        if (mAspect) {
+            mAspect.addEventListener('change', () => {
+                syncBothInputs('aspectSelect', 'mobileAspectSelect', mAspect.value);
+                saveSettings({ aspect: mAspect.value });
+            });
+        }
+
         const mQuality = $d('mobileQualitySelect');
         if (mQuality) {
             mQuality.addEventListener('change', () => {
                 if (qualitySelect) qualitySelect.value = mQuality.value;
                 updateQualityWarning();
+                saveSettings({ quality: mQuality.value });
+            });
+        }
+
+        const mFormat = $d('mobileFormatSelect');
+        if (mFormat) {
+            mFormat.addEventListener('change', () => {
+                if (formatSelect) formatSelect.value = mFormat.value;
+                saveSettings({ format: mFormat.value });
+            });
+        }
+
+        const mWatermark = $d('mobileWatermarkInput');
+        if (mWatermark) {
+            mWatermark.addEventListener('input', () => {
+                if (watermarkInput) watermarkInput.value = mWatermark.value;
+                saveSettings();
+            });
+        }
+
+        const mWatermarkPos = $d('mobileWatermarkPos');
+        if (mWatermarkPos) {
+            mWatermarkPos.addEventListener('change', () => {
+                if (watermarkPos) watermarkPos.value = mWatermarkPos.value;
+                saveSettings();
             });
         }
 
@@ -782,6 +851,12 @@
             $d('mobileThemeSelect').value = themeSelect.value;
         if ($d('mobileBackgroundSelect') && backgroundSelect)
             $d('mobileBackgroundSelect').value = backgroundSelect.value;
+        if (customBgColor) {
+            if ($d('mobileCustomBgColor'))
+                $d('mobileCustomBgColor').value = customBgColor.value;
+            if ($d('mobileCustomBgHex'))
+                $d('mobileCustomBgHex').value = customBgColor.value;
+        }
         if ($d('mobileCursorStyleSelect') && cursorStyleSelect)
             $d('mobileCursorStyleSelect').value = cursorStyleSelect.value;
         if ($d('mobileFontSizeSelect') && fontSizeSelect)
@@ -942,7 +1017,8 @@
         const lang     = getVal('languageSelect',    'mobileLanguageSelect');
         const fn       = getVal('fileNameInput',     'mobileFileNameInput');
         const speed    = parseInt(getVal('speedSlider',    'mobileSpeedSlider'),    10) || 40;
-        const nlDelay  = parseInt(getVal('newlineDelay',   'mobileNewlineDelay'),   10) || 300;
+        const nlDelayRaw = parseInt(getVal('newlineDelay', 'mobileNewlineDelay'), 10);
+        const nlDelay  = Number.isFinite(nlDelayRaw) ? nlDelayRaw : 300;
         const theme    = getVal('themeSelect',       'mobileThemeSelect');
         const bg       = getVal('backgroundSelect',  'mobileBackgroundSelect');
         const cursor   = getVal('cursorStyleSelect', 'mobileCursorStyleSelect');
@@ -950,7 +1026,8 @@
         const quality  = getVal('qualitySelect',     'mobileQualitySelect');
         const aspect   = getVal('aspectSelect',      'mobileAspectSelect');
         const format   = getVal('formatSelect',      'mobileFormatSelect');
-        const buffer   = parseFloat(getVal('endBufferSlider', 'mobileEndBufferSlider')) || 2;
+        const bufferRaw = parseFloat(getVal('endBufferSlider', 'mobileEndBufferSlider'));
+        const buffer   = Number.isFinite(bufferRaw) ? bufferRaw : 2;
 
         const humanize = getChecked('humanizeToggle', 'mobileHumanizeToggle');
         const mistake  = getChecked('mistakeToggle',  'mobileMistakeToggle');
@@ -1046,6 +1123,7 @@
             quality:       s.quality,
             format:        s.format,
             aspect:        s.aspect,
+            fontSize:      s.fontSize || 'medium',
             background:    s.bg,
             customBgColor: s.customBg,
             theme:         s.theme,
@@ -1417,10 +1495,10 @@
     // ============================================================
     // SETTINGS PERSISTENCE
     // ============================================================
-    function saveSettings() {
+    function saveSettings(partialChanges) {
         try {
             const s = getCurrentSettings();
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            const currentSettings = {
                 language:   s.lang,
                 fileName:   s.fn,
                 speed:      s.speed,
@@ -1441,8 +1519,21 @@
                 wmText:     s.wmText,
                 wmPos:      s.wmPos,
                 wmOp:       s.wmOp,
-            }));
-        } catch (e) { /* storage full */ }
+            };
+
+            let settings = currentSettings;
+            if (partialChanges) {
+                // A recording control is not a request to rewrite every other
+                // setting from whichever desktop/mobile controls are visible.
+                // Keep the last saved values and apply only this control's
+                // change. Explicit handle edits can still save an empty string.
+                const raw = localStorage.getItem(STORAGE_KEY);
+                const previous = raw ? JSON.parse(raw) : {};
+                settings = Object.assign({}, currentSettings, previous, partialChanges);
+            }
+
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+        } catch (e) { /* storage full or invalid saved data */ }
     }
 
     function loadSettings() {
@@ -1470,9 +1561,10 @@
             const s = JSON.parse(raw);
 
             if (s.language  && languageSelect)   languageSelect.value   = s.language;
-            if (s.fileName  && fileNameInput)     fileNameInput.value    = s.fileName;
-            if (s.speed     && speedSlider)       speedSlider.value      = s.speed;
-            if (s.nlDelay   && nlSlider)          nlSlider.value         = s.nlDelay;
+            if (s.fileName !== undefined && fileNameInput)
+                fileNameInput.value = s.fileName;
+            if (s.speed !== undefined && speedSlider) speedSlider.value = s.speed;
+            if (s.nlDelay !== undefined && nlSlider)  nlSlider.value    = s.nlDelay;
             if (s.humanize  !== undefined && humanizeToggle)
                 humanizeToggle.checked = s.humanize;
             if (s.mistake   !== undefined && mistakeToggle)
@@ -1491,13 +1583,20 @@
             if (s.fontSize  && fontSizeSelect)    fontSizeSelect.value    = s.fontSize;
             if (s.quality   && qualitySelect)     qualitySelect.value     = s.quality;
             if (s.aspect    && aspectSelect)      aspectSelect.value      = s.aspect;
-            if (s.buffer    && bufSlider)         bufSlider.value         = s.buffer;
-            if (s.wmText    && watermarkInput)    watermarkInput.value    = s.wmText;
+            if (s.format && formatSelect &&
+                Array.from(formatSelect.options).some(option => option.value === s.format)) {
+                formatSelect.value = s.format;
+            }
+            if (s.buffer !== undefined && bufSlider) bufSlider.value = s.buffer;
+            if (s.wmText !== undefined && watermarkInput)
+                watermarkInput.value = s.wmText;
             if (s.wmPos     && watermarkPos)      watermarkPos.value      = s.wmPos;
-            if (s.wmOp      && watermarkOpacity) {
-                const p = Math.round(s.wmOp * 100);
-                watermarkOpacity.value = p;
-                if (watermarkOpVal) watermarkOpVal.textContent = p;
+            if (s.wmOp !== undefined && watermarkOpacity) {
+                const p = Math.round(Number(s.wmOp) * 100);
+                if (Number.isFinite(p)) {
+                    watermarkOpacity.value = p;
+                    if (watermarkOpVal) watermarkOpVal.textContent = p;
+                }
             }
 
             if (s.background === 'custom-color' && customBgGroup)
@@ -1567,6 +1666,17 @@
 
         EditorUI.setFileName(fileNameInput  ? fileNameInput.value  : 'index.js');
         EditorUI.setLanguage(languageSelect ? languageSelect.value : 'javascript');
+
+        // Settings are loaded into the desktop controls first. Mirror the
+        // appearance and ratio values so mobile starts with the same choices.
+        syncBothInputs(
+            'fontSizeSelect', 'mobileFontSizeSelect',
+            fontSizeSelect ? fontSizeSelect.value : 'medium'
+        );
+        syncBothInputs(
+            'aspectSelect', 'mobileAspectSelect',
+            aspectSelect ? aspectSelect.value : 'portrait-9-16'
+        );
     }
 
     function autoFileName() {
