@@ -1,8 +1,10 @@
 /* =============================================
    TYPING-ENGINE.JS
-   Fixed: accurate speed 1-200 chars/sec
-   Fixed: humanize doesn't slow down high speeds
-   Added: word suggestion callback
+   Deadline-based scheduler: the *average* speed matches the
+   slider (1-200 chars/sec) regardless of timer/DOM overhead.
+   Humanize jitter is mean-preserved; explicit pauses (newline
+   slider, typo correction) come on top and are included in the
+   app's estimated-time readout.
    ============================================= */
 
 const TypingEngine = (function () {
@@ -15,6 +17,8 @@ const TypingEngine = (function () {
     let isRunning      = false;
     let isPaused       = false;
     let animationTimer = null;
+    let nextCharAt     = 0; // deadline (performance.now) of the next char; 0 = unset
+    let pendingBurst   = 0; // ms of "thinking pause" to win back later (mean-preserving)
 
     // ---- Settings ----
     let speed           = 40;
@@ -82,6 +86,8 @@ const TypingEngine = (function () {
         totalRevealed = 0;
         isRunning     = false;
         isPaused      = false;
+        nextCharAt    = 0;
+        pendingBurst  = 0;
         _clearTimer();
     }
 
@@ -89,8 +95,10 @@ const TypingEngine = (function () {
         if (!parsedData || !parsedData.lines.length) return;
 
         if (isPaused) {
-            isPaused  = false;
-            isRunning = true;
+            isPaused   = false;
+            isRunning  = true;
+            nextCharAt = 0; // paused time doesn't count against the schedule
+            pendingBurst = 0;
             _scheduleNext();
             return;
         }
@@ -116,6 +124,8 @@ const TypingEngine = (function () {
         currentLine   = 0;
         currentChar   = 0;
         totalRevealed = 0;
+        nextCharAt    = 0;
+        pendingBurst  = 0;
         _clearTimer();
     }
 
@@ -135,38 +145,38 @@ const TypingEngine = (function () {
     // ============================================================
 
     function _calculateDelay() {
-        // Base delay in ms for the target speed
+        // Interval between chars for the target speed. With the
+        // deadline scheduler the *sum* of intervals is what sets
+        // the average speed, so every random component here must
+        // be mean-preserving (average effect = 0) — the old version
+        // added pauses/bursts that only ever changed the mean
+        // (measured: 39 cps ran at ~32, 40 cps ran at ~40.5).
         const baseDelay = 1000 / speed;
 
-        // At high speeds (> 80 chars/sec), reduce or eliminate humanize
-        // so we don't break the speed target
-        if (!humanize || speed >= 80) {
-            // At very high speed just add tiny jitter so it doesn't look robotic
-            // but never slow it down significantly
-            if (speed >= 80) {
-                const jitter = baseDelay * 0.1 * (Math.random() - 0.5);
-                return Math.max(1, baseDelay + jitter);
-            }
+        if (!humanize) {
             return Math.max(1, baseDelay);
         }
 
-        // Low-medium speed: add humanization
-        // Variation scales DOWN as speed goes up
-        // At speed 1:   ±40% variation (very human)
-        // At speed 40:  ±25% variation
-        // At speed 79:  ±10% variation
-        const variationPct = 0.40 - (speed / 79) * 0.30;
-        const variation    = baseDelay * Math.max(0, variationPct);
-        let delay          = baseDelay + (Math.random() * variation * 2) - variation;
+        // Symmetric jitter around the interval. The spread shrinks
+        // at high speeds (where a few ms is a large fraction and
+        // the batching in _revealNext dominates anyway): ±40% at
+        // speed 1, ±15% at speed 40, ±7.5% at 80+, mean = 0.
+        let jitterPct = 0.40 - (speed / 80) * 0.25; // 80+ → 0.15
+        jitterPct = Math.max(0.075, Math.min(0.40, jitterPct));
+        let delay = baseDelay * (1 + (Math.random() * 2 - 1) * jitterPct);
 
-        // Occasional "thinking" pause — only at low speeds
-        if (speed < 40 && Math.random() < 0.025) {
-            delay += 100 + Math.random() * 200;
-        }
-
-        // Burst typing — only at low-medium speeds
-        if (speed < 60 && Math.random() < 0.06) {
-            delay *= 0.6;
+        // "Thinking" pause paired with a compensating burst, so
+        // the long-run average speed is unchanged: whenever we
+        // slow down for a breath, the next chars briefly speed up
+        // by the same total amount.
+        if (speed < 40 && Math.random() < 0.025 && !pendingBurst) {
+            const pause = 100 + Math.random() * 200;
+            pendingBurst = pause; // ms to win back over upcoming chars
+            delay += pause;
+        } else if (pendingBurst > 0) {
+            const giveBack = Math.min(pendingBurst, baseDelay * 0.5);
+            pendingBurst -= giveBack;
+            delay -= giveBack;
         }
 
         return Math.max(1, delay);
@@ -236,48 +246,74 @@ const TypingEngine = (function () {
     }
 
     // ============================================================
-    // REVEAL LOGIC
+    // REVEAL LOGIC — deadline-based, batched
+    //
+    // The old scheduler waited `delay` then revealed exactly 1 char,
+    // so every setTimeout/DOM cost added permanently to the total:
+    // at 200 cps (5 ms budget) the browser could never keep up, and
+    // humanize pauses drifted the average (measured before the fix:
+    // 39 cps -> 32 effective, 40 cps -> 40.5, 200 cps + newline
+    // pause -> 98). Now each char has an absolute deadline
+    // (nextCharAt += interval); if rendering falls behind we reveal
+    // all due chars in one batch with a single onTick, so the
+    // *average* speed stays exact while per-char jitter still looks
+    // human. Explicit pauses (newline slider, typo correction) are
+    // honoured on top of the typing speed, and the deadline anchor
+    // restarts after them so they never compound.
     // ============================================================
+
+    function _flushTick() {
+        if (!onTick || !parsedData) return;
+        const suggestion = onSuggestion ? _getNextWord() : '';
+        onTick(currentLine, currentChar, totalRevealed, parsedData.totalChars, null, suggestion);
+    }
 
     function _revealNext() {
         if (!isRunning || isPaused || !parsedData) return;
-
         const lines = parsedData.lines;
-        if (currentLine >= lines.length) {
-            _finish();
-            return;
-        }
+        let revealedAny = false;
 
-        const line = lines[currentLine];
+        while (true) {
+            // Next char not due yet — the normal case (1 char/timer).
+            if (nextCharAt && performance.now() < nextCharAt) break;
 
-        if (currentChar < line.charCount) {
-            // Check for typo
-            if (mistakeEnabled && humanize && _shouldMakeMistake(currentChar, line)) {
-                _makeMistake(line);
+            if (currentLine >= lines.length) {
+                _finish();
                 return;
             }
 
-            const ch = HighlightParser.getCharAt(line.tokens, currentChar);
-            currentChar++;
-            totalRevealed++;
+            const line = lines[currentLine];
 
-            if (soundEnabled) _playKeySound(ch);
+            if (currentChar < line.charCount) {
+                // Typo breaks the batch; the mistake sequence
+                // renders this line itself (wrong char / backspace).
+                if (mistakeEnabled && humanize && _shouldMakeMistake(currentChar, line)) {
+                    nextCharAt   = 0;
+                    pendingBurst = 0;
+                    _makeMistake(line);
+                    return;
+                }
 
-            // Get suggestion for next word
-            const suggestion = onSuggestion ? _getNextWord() : '';
+                const ch = HighlightParser.getCharAt(line.tokens, currentChar);
+                currentChar++;
+                totalRevealed++;
+                revealedAny = true;
 
-            if (onTick) {
-                onTick(currentLine, currentChar, totalRevealed, parsedData.totalChars, null, suggestion);
+                if (soundEnabled) _playKeySound(ch);
+
+                // Deadline for the following char. If we're behind
+                // schedule this stays in the past and the loop
+                // immediately reveals the next due char (catch-up,
+                // one DOM render for the whole batch in app.js).
+                nextCharAt = (nextCharAt || performance.now()) + _calculateDelay();
+                continue;
             }
 
-            _scheduleNext();
-
-        } else {
-            // Line complete
+            // ---- Line complete ----
             if (onLineComplete) onLineComplete(currentLine);
 
             currentLine++;
-            currentChar   = 0;
+            currentChar = 0;
             totalRevealed++;
 
             if (soundEnabled) _playEnterSound();
@@ -287,38 +323,34 @@ const TypingEngine = (function () {
                 return;
             }
 
-            // Newline delay — also scaled by speed
+            // Newline pause: the slider value, exactly (jitter only
+            // when humanized, mean-preserved). Previously it was
+            // silently capped (×0.7 at >=40 cps, 150ms at >=80 cps),
+            // which is why e.g. 200 cps + 300ms measured ~98 cps.
             let nlDelay = newlineDelay;
-
-            // At high speeds, cap the newline delay too
-            if (speed >= 80) {
-                nlDelay = Math.min(nlDelay, 150);
-            } else if (speed >= 40) {
-                nlDelay = Math.min(nlDelay, newlineDelay * 0.7);
-            }
-
-            if (humanize && nlDelay > 0 && speed < 80) {
-                nlDelay += (Math.random() * nlDelay * 0.4) - (nlDelay * 0.2);
-                nlDelay  = Math.max(0, nlDelay);
+            if (humanize && nlDelay > 0) {
+                nlDelay *= 0.8 + Math.random() * 0.4;
             }
 
             if (nlDelay > 0) {
                 animationTimer = setTimeout(() => {
                     if (!isRunning || isPaused) return;
-                    const suggestion = onSuggestion ? _getNextWord() : '';
-                    if (onTick) {
-                        onTick(currentLine, 0, totalRevealed, parsedData.totalChars, null, suggestion);
-                    }
+                    nextCharAt = 0; // restart the anchor after the pause
+                    pendingBurst = 0;
+                    _flushTick();
                     _scheduleNext();
                 }, nlDelay);
-            } else {
-                const suggestion = onSuggestion ? _getNextWord() : '';
-                if (onTick) {
-                    onTick(currentLine, 0, totalRevealed, parsedData.totalChars, null, suggestion);
-                }
-                _scheduleNext();
+                return;
             }
+
+            // No pause: the newline counts against the schedule and
+            // we keep revealing into the next line if chars are due.
+            nextCharAt = (nextCharAt || performance.now()) + _calculateDelay();
+            revealedAny = true;
         }
+
+        if (revealedAny) _flushTick();
+        _scheduleNext();
     }
 
     // ============================================================
@@ -336,6 +368,8 @@ const TypingEngine = (function () {
     }
 
     function _makeMistake(line) {
+        nextCharAt   = 0;
+        pendingBurst = 0;
         const correctChar = HighlightParser.getCharAt(line.tokens, currentChar);
         const wrongChar   = _getNearbyKey(correctChar) || correctChar;
         const fakeChar    = currentChar + 1;
@@ -369,6 +403,7 @@ const TypingEngine = (function () {
                 if (!isRunning || isPaused) return;
                 currentChar++;
                 totalRevealed++;
+                nextCharAt = performance.now() + _calculateDelay();
                 if (soundEnabled) _playKeySound();
 
                 const suggestion = onSuggestion ? _getNextWord() : '';
@@ -397,6 +432,8 @@ const TypingEngine = (function () {
         isRunning = false;
         isPaused  = false;
         _clearTimer();
+        nextCharAt   = 0;
+        pendingBurst = 0;
         if (onComplete) onComplete();
     }
 

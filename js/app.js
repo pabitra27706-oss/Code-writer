@@ -1766,8 +1766,14 @@
         const spd     = parseInt(speedSlider ? speedSlider.value : '40', 10) || 40;
         // Include the per-line pauses, otherwise "~Xs" badly
         // underestimates many-line snippets at the default 300 ms.
+        // (The typing engine now holds the chosen speed exactly
+        // on top of these pauses — see js/typing-engine.js.)
         const nlMs    = parseInt(nlSlider ? nlSlider.value : '300', 10) || 0;
-        const est     = Math.round(chars / spd + Math.max(0, lines - 1) * (nlMs / 1000));
+        // Typo corrections also take real time (~3.2% of chars,
+        // ~0.42 s each) when "Human Mistakes" + Humanize are on.
+        const mistakesOn = (mistakeToggle && mistakeToggle.checked);
+        const mistakeSec = mistakesOn ? chars * 0.032 * 0.42 : 0;
+        const est     = Math.round(chars / spd + Math.max(0, lines - 1) * (nlMs / 1000) + mistakeSec);
         const timeStr = est < 60
             ? `~${est}s`
             : `~${Math.floor(est / 60)}m ${est % 60}s`;

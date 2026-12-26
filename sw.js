@@ -8,7 +8,7 @@
 // asset. The fetch handler below is cache-first for same-origin files,
 // so without a bump returning users keep running the old JS/CSS
 // indefinitely (this version sat at v2.1.3 across multiple changes).
-const CACHE_VERSION = 'codetype-v2.3.1';
+const CACHE_VERSION = 'codetype-v2.3.2';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
