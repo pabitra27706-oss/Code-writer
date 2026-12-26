@@ -288,3 +288,41 @@ social post, no screen-capture middleman.
 - Speed spot-check 200 cps + 300 ms newline: 0.8% off expected.
 - All JS incl. service worker: `node --check` clean; manifest valid JSON.
 - Payload: ~70 KB gzip self-hosted JS/CSS/HTML (+ CDN fonts/hljs, SW-cached).
+
+## Round 5: "speed not working when recording" — investigated & fixed
+
+Reproduced with a full-app jsdom simulation (real app scripts, stubbed
+canvas/MediaRecorder) measuring engine `totalRevealed` over time:
+
+- With newline pause = 0, preview and recording both hit the slider
+  speed (±1%) at 60/200 cps, and mid-recording speed changes track
+  instantly — the wiring was never broken.
+- With the default 300 ms newline pause, effective speed drops
+  ~17% at 60 cps (far more at 200 cps with short lines): the pause is
+  *on top of* the cps rate by design and is included in the "~Xs"
+  estimate. This alone explains much of the perception.
+
+Plus three real defects that made recorded typing specifically
+lurchy in a real browser (CPU contention from the render loop +
+encoder doesn't exist in simulation, but the causes were in code):
+
+1. **`_scheduleNext` was still the pre-round-3 version** — it waited a
+   full fresh `_calculateDelay()` and drew the delay twice per char
+   (the round-3 splice replaced `_revealNext` but missed the
+   scheduler). Idle-timer tests hid it; under recording load every
+   wake stacked a full interval of lateness. Now wakes *at* the
+   char's deadline; exactly one delay draw per char.
+2. **The hidden DOM editor was rendered every tick while recording**
+   (`buildPartialLine` + `innerHTML` + layout reads on a
+   `display:none` subtree). Skipped now — the canvas is the recorded
+   surface; completed lines still render via `onLineComplete`, and
+   the in-progress line is flushed when returning to the editor.
+3. **Backgrounds repainted from scratch every frame** (full-frame
+   gradients, thousands of dots). Static backgrounds are now painted
+   once to an offscreen canvas and blitted; only the animated mesh
+   stays live.
+
+Verified after fix: full-app simulation preview/record within ±1.2%
+at 40–200 cps incl. mid-recording changes; node spot-check
+200 cps + 300 ms pause within 0.3%; recorder stub suite and the
+16-test audit suite pass. SW cache bumped to `codetype-v2.3.4`.

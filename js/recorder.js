@@ -812,7 +812,41 @@ const Recorder = (function () {
     // ============================================================
     // BACKGROUND
     // ============================================================
+    // Static backgrounds (solid / gradient / dots) are painted once
+    // to an offscreen canvas and blitted per frame. Repainting a
+    // full-frame gradient — or thousands of dots — every frame at
+    // 30 fps competed with the typing timers and the MediaRecorder
+    // encoder, another source of lurchy recorded typing. The
+    // animated 'mesh' background stays live.
+    let bgCache = null;
+    let bgCacheKey = '';
+
+    function _getBackgroundCache() {
+        const bg = BACKGROUNDS[config.background] || BACKGROUNDS['solid-black'];
+        if (bg.type === 'mesh') return null;
+        const key = [config.background, config.customBgColor, L.fullW, L.fullH].join('|');
+        if (bgCache && bgCacheKey === key) return bgCache;
+        bgCache = document.createElement('canvas');
+        bgCache.width = L.fullW;
+        bgCache.height = L.fullH;
+        const realCtx = ctx;
+        ctx = bgCache.getContext('2d');
+        _paintBackground();
+        ctx = realCtx;
+        bgCacheKey = key;
+        return bgCache;
+    }
+
     function drawBackground() {
+        const cached = _getBackgroundCache();
+        if (cached) {
+            ctx.drawImage(cached, 0, 0);
+            return;
+        }
+        _paintBackground();
+    }
+
+    function _paintBackground() {
         const bg = BACKGROUNDS[config.background] || BACKGROUNDS['solid-black'];
         // Full frame (not window-relative): drawn before translate().
         const W  = L.fullW || config.width;

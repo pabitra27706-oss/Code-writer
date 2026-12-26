@@ -188,8 +188,18 @@ const TypingEngine = (function () {
 
     function _scheduleNext() {
         if (!isRunning || isPaused) return;
-        const delay = _calculateDelay();
-        animationTimer = setTimeout(_revealNext, delay);
+        // Wake AT the next char's deadline (set when the previous
+        // char was revealed). The old version waited a full fresh
+        // delay here — drawing _calculateDelay() twice per char and
+        // stacking every late timer onto the next wake. In node
+        // tests (idle timers) the deadline anchor hid the flaw, but
+        // while recording — canvas render loop + encoder + DOM
+        // renders competing for the main thread — every wake landed
+        // a full interval late and typing arrived in lumps. That
+        // was the "speed doesn't work when recording" report.
+        if (!nextCharAt) nextCharAt = performance.now() + _calculateDelay();
+        const wait = Math.max(0, nextCharAt - performance.now());
+        animationTimer = setTimeout(_revealNext, wait);
     }
 
     // ============================================================

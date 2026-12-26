@@ -1235,8 +1235,16 @@
     }
 
     async function stopRecEarly() {
+        // Capture the position BEFORE stop() zeroes it, so the
+        // in-progress line can be flushed into the (previously
+        // skipped) DOM editor when we switch back to it.
+        const st = TypingEngine.getState();
         TypingEngine.stop();
         isAnimating = false;
+        if (parsedData && st.currentLine < parsedData.lines.length) {
+            renderLine(st.currentLine, st.currentChar, '');
+            EditorUI.updateCursor(st.currentLine + 1, st.currentChar + 1);
+        }
 
         const blob = await Recorder.stopRecording();
         TypingEngine.stopRecordingAudio();
@@ -1311,25 +1319,33 @@
             },
 
             onTick: (li, cc, rev, tot, meta, suggestion) => {
+                pct(rev, tot);
+
+                if (withRec) {
+                    // RECORDING: the canvas is the only visible
+                    // surface (the DOM editor is display:none).
+                    // Rendering the hidden editor on every tick —
+                    // buildPartialLine + innerHTML + layout reads —
+                    // stole main-thread time from the typing timers
+                    // and the canvas render loop, so recorded typing
+                    // lurched even though preview typing was smooth.
+                    // Completed lines still render below via
+                    // onLineComplete; stopRecEarly/onComplete flush
+                    // the in-progress line when we return to the editor.
+                    Recorder.updateState(li, cc, rev, tot);
+                    return;
+                }
+
                 if (meta && meta.isMistake) {
                     renderLineWithExtra(li, cc - 1, meta.wrongChar);
                 } else {
                     renderLine(li, cc, suggestion || '');
                 }
 
-                pct(rev, tot);
                 EditorUI.updateCursor(li + 1, cc + 1);
-
-                if (!withRec) {
-                    EditorUI.scrollIfNeeded();
-                    if (cc === 0) EditorUI.updateEditorHeight();
-                }
-
+                EditorUI.scrollIfNeeded();
+                if (cc === 0) EditorUI.updateEditorHeight();
                 if (minimap) EditorUI.updateMinimap(parsedData, li);
-
-                if (isRecordMode) {
-                    Recorder.updateState(li, cc, rev, tot);
-                }
             },
 
             onLineComplete: (li) => {
