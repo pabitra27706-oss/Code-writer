@@ -2,12 +2,12 @@
    RECORDER.JS
    Canvas-based video recorder with:
    - 8 themes
-   - 10 backgrounds
-   - 6 aspect ratios / orientations
+   - 11 backgrounds
+   - 11 aspect ratios / orientations
    - Watermark / branding
-   - Minimap
-   - Cursor styles
-   - Smooth scroll
+   - Minimap, activity bar, breadcrumb, remote indicator
+   - Cursor styles, smooth scroll, typing-sound muxing
+   - PNG frame capture
    ============================================= */
 
 const Recorder = (function () {
@@ -144,8 +144,8 @@ const Recorder = (function () {
         xsmall:  0.77,
         small:   0.85,
         medium:  1,
-        large:   1.25,
-        xlarge:  1.5,
+        large:   1.23,
+        xlarge:  1.54,
         xxlarge: 1.85
     };
 
@@ -1506,7 +1506,10 @@ const Recorder = (function () {
     }
 
     function _hexAlpha(hex, alpha) {
-        // Add alpha to a hex color by returning rgba
+        // Add alpha to a hex color by returning rgba. Non-#rrggbb
+        // inputs (rgba() strings, named colors) would otherwise
+        // produce rgba(NaN,NaN,NaN,a), which canvas silently ignores.
+        if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex;
         try {
             const r = parseInt(hex.slice(1, 3), 16);
             const g = parseInt(hex.slice(3, 5), 16);
@@ -1515,6 +1518,17 @@ const Recorder = (function () {
         } catch (e) {
             return hex;
         }
+    }
+
+    /** Render the current frame and capture it as a PNG blob
+        (thumbnail / README still). Works mid-animation and on the
+        final frame after a recording. */
+    function capturePNG() {
+        return new Promise(resolve => {
+            if (!canvas || !ctx) { resolve(null); return; }
+            render();
+            canvas.toBlob(b => resolve(b), 'image/png');
+        });
     }
 
     function isSupported() {
@@ -1540,6 +1554,7 @@ const Recorder = (function () {
         stopRecording,
         setAudioTrack,
         setFontSize,
+        capturePNG,
         isRecording,
         isSupported,
         getCanvas,

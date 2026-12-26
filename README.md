@@ -61,6 +61,8 @@ No installation. No backend. Runs entirely in the browser.
 - Quality presets: **720p, 1080p, 2K, 4K**
 - Aspect ratios: **9:16, 19.5:9, 4:5, 2:3, 3:4, 1:1, 3:2, 4:3, 16:10, 16:9, 21:9**
 - **Typing sound in the video** — enable Sound before recording
+- **PNG frame export** — save the finished frame (thumbnail / README still)
+- **Your code auto-saves** — settings and code persist across reloads
 - **Watermark** — custom text with position and opacity control
 - **End buffer** — hold on the final frame before cutting
 - Preview video before downloading

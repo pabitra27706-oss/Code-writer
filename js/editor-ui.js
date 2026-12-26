@@ -383,6 +383,7 @@ const EditorUI = (function () {
     // ---- Theme ----
     function setTheme(themeId) {
         currentTheme = themeId;
+        _mmLastLine = -1; // theme colors changed: force minimap redraw
         if (editorWindow) {
             editorWindow.setAttribute('data-theme', themeId);
         }
@@ -392,16 +393,26 @@ const EditorUI = (function () {
     // ---- Minimap ----
     function setMinimapVisible(visible) {
         showMinimap = visible;
+        _mmLastLine = -1; // force a redraw next tick
         if (minimapEl) {
             minimapEl.style.display = visible ? 'block' : 'none';
         }
     }
+
+    // updateMinimap runs on every typing tick; redrawing every line
+    // at 200 chars/sec on a big file is pure waste when the current
+    // line hasn't changed. Skip unless the line or canvas size moved.
+    let _mmLastLine = -1;
 
     function updateMinimap(parsedData, currentLineIdx) {
         if (!showMinimap || !minimapCtx || !minimapCanvas || !parsedData) return;
 
         const W = minimapEl.offsetWidth || 80;
         const H = editorBody ? editorBody.offsetHeight : 400;
+
+        if (currentLineIdx === _mmLastLine &&
+            minimapCanvas.width === W && minimapCanvas.height === H) return;
+        _mmLastLine = currentLineIdx;
 
         // Resizing a canvas clears + reallocates it; only do so when
         // the size actually changed (this runs on every keystroke).

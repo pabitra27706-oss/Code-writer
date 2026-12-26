@@ -92,6 +92,7 @@
     const btnDl              = $d('btnDownload');
     const btnCopyLink        = $d('btnCopyLink');
     const btnCloseDl         = $d('btnCloseOverlay');
+    const btnPng             = $d('btnPng');
     const dlSize             = $d('downloadSize');
     const dlDur              = $d('downloadDuration');
     const dlRes              = $d('downloadResolution');
@@ -764,7 +765,9 @@
 
             settingsDrawer.addEventListener('touchmove', (e) => {
                 const dy = e.touches[0].clientY - touchStartY;
-                if (dy > 60) closeDrawer();
+                // Only when the drawer is scrolled to the top —
+                // otherwise scrolling the list downward closed it.
+                if (dy > 60 && settingsDrawer.scrollTop <= 0) closeDrawer();
             }, { passive: true });
         }
     }
@@ -778,6 +781,7 @@
         }
         if (btnDl)       btnDl.addEventListener('click',       downloadVideo);
         if (btnCloseDl)  btnCloseDl.addEventListener('click',  closeDlOverlay);
+        if (btnPng)      btnPng.addEventListener('click',      downloadPNG);
         if (btnCopyLink) btnCopyLink.addEventListener('click', copyShareLink);
 
         setupKeyboardShortcuts();
@@ -897,12 +901,18 @@
 
             if (e.key === 'Escape') {
                 if (drawerOpen)              { closeDrawer(); return; }
+                if (dlOverlay && dlOverlay.classList.contains('active')) { closeDlOverlay(); return; }
                 if (EditorUI.isFullscreen()) { EditorUI.exitFullscreen(); return; }
                 onReset();
                 return;
             }
 
             if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+
+            // Space on a focused button activates it natively (the
+            // click fires on keyup). Handling Space here as well
+            // double-toggled Play/Pause once the button had focus.
+            if (e.key === ' ' && tag === 'BUTTON') return;
 
             if (e.ctrlKey || e.metaKey) {
                 switch (e.key.toLowerCase()) {
@@ -949,6 +959,8 @@
         if (mobileSpeedHint)   mobileSpeedHint.textContent    = getSpeedHint(newVal);
 
         TypingEngine.configure({ speed: newVal });
+        updateCodeMeta();
+        saveSettings();
         Toast.info(`Speed: ${newVal} chars/sec`, '', 1000);
     }
 
@@ -985,6 +997,7 @@
             EditorUI.setFileName(file.name);
 
             updateCodeMeta();
+            saveSettings(); // imported code must survive a reload too
             Toast.success(`Imported: ${file.name}`, '', 2500);
         };
 
@@ -1002,6 +1015,7 @@
             if (codeInput)       codeInput.value       = '';
             if (mobileCodeInput) mobileCodeInput.value = '';
             updateCodeMeta();
+            saveSettings(); // otherwise the cleared code resurrects on reload
             Toast.success('Code cleared');
         }
     }
@@ -1496,8 +1510,10 @@
         if (!recBlob) return;
         const cfg  = Recorder.getConfig();
         const ext  = cfg.format === 'mp4' ? 'mp4' : 'webm';
-        const name = (fileNameInput ? fileNameInput.value : 'codetype')
-            .replace(/\.[^.]+$/, '');
+        const name = ((fileNameInput ? fileNameInput.value : 'codetype')
+            .replace(/\.[^.]+$/, '')
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .trim()) || 'codetype';
         const url  = recUrl || URL.createObjectURL(recBlob);
         const a    = document.createElement('a');
         a.href     = url;
@@ -1506,6 +1522,29 @@
         a.click();
         document.body.removeChild(a);
         Toast.success('Download started! 📥', '', 2000);
+    }
+
+    // Save the recording's final frame as a PNG (thumbnail / README
+    // still). Uses the Recorder's current state, i.e. the finished
+    // animation at the moment the download overlay is showing.
+    function downloadPNG() {
+        Recorder.capturePNG().then(blob => {
+            if (!blob) { Toast.error('Could not capture frame.'); return; }
+            const name = ((fileNameInput ? fileNameInput.value : 'codetype')
+                .replace(/\.[^.]+$/, '')
+                .replace(/[\\/:*?"<>|]/g, '_')
+                .trim()) || 'codetype';
+            const cfg = Recorder.getConfig();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${name}_${cfg.quality}_${cfg.aspect}.png`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            Toast.success('PNG frame saved! 🖼️', '', 2000);
+        }).catch(() => Toast.error('Could not capture frame.'));
     }
 
     // --- Share-link codec -------------------------------------------------
@@ -1571,6 +1610,7 @@
         try {
             const s = getCurrentSettings();
             const currentSettings = {
+                code:       s.code,
                 language:   s.lang,
                 fileName:   s.fn,
                 speed:      s.speed,
@@ -1601,36 +1641,39 @@
                 // change. Explicit handle edits can still save an empty string.
                 const raw = localStorage.getItem(STORAGE_KEY);
                 const previous = raw ? JSON.parse(raw) : {};
-                settings = Object.assign({}, currentSettings, previous, partialChanges);
+                // The code being typed right now always wins over the
+                // previously saved copy (a recording-control save must
+                // not resurrect stale code from storage).
+                settings = Object.assign({}, currentSettings, previous, partialChanges, { code: currentSettings.code });
             }
 
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+            } catch (e) {
+                // Code alone can exceed the ~5 MB quota: retry without
+                // it so the settings themselves still persist.
+                const { code, ...rest } = settings;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(rest));
+            }
         } catch (e) { /* storage full or invalid saved data */ }
     }
 
     function loadSettings() {
         try {
-            const params = new URLSearchParams(location.search);
-            if (params.has('c')) {
-                try {
-                    const code = decodeShareCode(params.get('c'));
-                    if (codeInput)       codeInput.value       = code;
-                    if (mobileCodeInput) mobileCodeInput.value = code;
-                    if (params.has('l') && languageSelect)
-                        languageSelect.value = params.get('l');
-                    if (params.has('f') && fileNameInput)
-                        fileNameInput.value = params.get('f');
-                    if (params.has('s') && speedSlider)
-                        speedSlider.value = params.get('s');
-                    if (params.has('t') && themeSelect)
-                        themeSelect.value = params.get('t');
-                    Toast.info('Loaded from shared link', '', 2500);
-                } catch (e) { /* bad params */ }
-            }
-
+            // Saved state first: settings AND the code itself (the
+            // code was previously never persisted, so a reload came
+            // back to an empty editor). A shared link is applied
+            // afterwards, below, so it wins over saved state —
+            // previously storage was loaded last and silently
+            // clobbered the link's code/language/speed/theme.
             const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return;
+            if (raw) {
             const s = JSON.parse(raw);
+
+            if (typeof s.code === 'string') {
+                if (codeInput)       codeInput.value       = s.code;
+                if (mobileCodeInput) mobileCodeInput.value = s.code;
+            }
 
             if (s.language  && languageSelect)   languageSelect.value   = s.language;
             if (s.fileName !== undefined && fileNameInput)
@@ -1673,10 +1716,35 @@
 
             if (s.background === 'custom-color' && customBgGroup)
                 customBgGroup.style.display = 'flex';
+            }
 
         } catch (e) {
             localStorage.removeItem(STORAGE_KEY);
         }
+
+        // Shared-link state overrides saved state (and is NOT saved
+        // back, so opening a link doesn't overwrite your settings).
+        try {
+            const params = new URLSearchParams(location.search);
+            if (params.has('c')) {
+                const code = decodeShareCode(params.get('c'));
+                if (codeInput)       codeInput.value       = code;
+                if (mobileCodeInput) mobileCodeInput.value = code;
+                const selHas = (sel, v) => !!sel && Array.from(sel.options).some(o => o.value === v);
+                if (params.has('l') && selHas(languageSelect, params.get('l')))
+                    languageSelect.value = params.get('l');
+                if (params.has('f') && fileNameInput)
+                    fileNameInput.value = params.get('f');
+                if (params.has('s') && speedSlider) {
+                    const sp = parseInt(params.get('s'), 10);
+                    if (Number.isFinite(sp))
+                        speedSlider.value = Math.max(1, Math.min(200, sp));
+                }
+                if (params.has('t') && selHas(themeSelect, params.get('t')))
+                    themeSelect.value = params.get('t');
+                Toast.info('Loaded from shared link', '', 2500);
+            }
+        } catch (e) { /* bad params — saved state above still applies */ }
     }
 
     // ============================================================

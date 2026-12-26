@@ -137,3 +137,154 @@ Not fixed, noted for later:
   with the sidebar hidden), and the blue status bar (clashes with
   several themes — e.g. lime Monokai accent). Indent guides remain a
   future item (needs per-line DOM spans to match the canvas).
+
+## Round 3 (follow-up): typing speed made accurate
+
+Measured original engine: 39 cps ran at ~32 (−17%) while 40 cps ran at
+~40.5 (humanize "thinking pause" cliff below 40 cps), and 200 cps with a
+300 ms newline pause ran at ~98 (−51%) — the old scheduler waited
+`delay` then revealed 1 char, so every timer/DOM cost compounded, and
+the newline pause was silently capped at high speeds. Fixed with a
+deadline-based scheduler (`nextCharAt` anchor, batched catch-up,
+mean-preserving humanize, exact newline pauses). Verified within ±1%
+at 5–200 cps including a simulated 6 ms/render DOM cost. The "~Xs"
+estimate now also includes typo-correction time.
+
+---
+
+## Round 4: complete audit + competitive research (2026-12-26)
+
+Full re-read of every source file, automated test passes (real
+highlight.js from npm, stubbed canvas/audio harnesses), and a market
+scan. Scorecard:
+
+| Area | Grade | Notes |
+|---|---|---|
+| Correctness | B+ → A− | Emoji/tab/settings bugs found & fixed this round (below) |
+| Performance | A− | ~70 KB gzip first load (self-hosted); deadline typing; minimap now line-change-guarded |
+| Mobile UX | B+ | Drawer, safe areas OK; swipe-close no longer fights scrolling |
+| Accessibility | B | Toasts now announced (`aria-live`); dialog focus added; focus-visible rings from round 1 |
+| PWA | B+ | Proper maskable 512 icon now; screenshots still missing (rich-install only) |
+| Code health | C+ | Works, but desktop/mobile control wiring is ~480 lines of duplicated sync code (top refactor candidate); no tests/CI in repo |
+| Features vs market | B | Video+sound+free is a strong niche; PNG stills now added; GIF/focus modes missing |
+
+### Bugs found & fixed this round
+
+1. **P0 — code was never persisted.** `saveSettings()` didn't include
+   the code and `loadSettings()` never restored it: reload = empty
+   editor. Now saved (with a quota fallback that drops the code but
+   keeps settings) and restored; import/clear also save immediately.
+2. **P1 — shared links were clobbered by saved settings.**
+   `loadSettings()` applied `?c=…` params *before* localStorage, so the
+   recipient's own language/speed/theme/code overwrote the link's.
+   Order reversed (storage → link), params validated/clamped.
+3. **P1 — emoji split into lone surrogates.** The parser iterated
+   UTF-16 units: `charCount` counted 37 units for 34 code points, and
+   mid-typing frames emitted `�`. Now code-point iteration
+   (verified: no partial build ever contains a lone surrogate).
+4. **P1 — three different tab widths.** Textarea `tab-size: 4`,
+   preview raw tab = browser 8-col stop, recording = 1 blank cell.
+   Tabs now expand to 4 spaces in the parser — one canonical shape
+   everywhere (matches VS Code at tabSize 4).
+5. **P2 — Space double-toggle.** After clicking Play, the button kept
+   focus; Space fired both the shortcut handler and the native button
+   activation. Space on a focused `BUTTON` is now left native.
+6. **P2 — Esc didn't close the download overlay** (it reset the
+   animation instead), and Esc on a confirm dialog also reset.
+   Overlay closes first; toast confirm stops propagation, traps
+   focus on Cancel, and has `role="alertdialog"`.
+7. **P2 — minimap redrawn fully every tick** (all lines, 200×/s).
+   Now skipped unless the current line or size changed.
+8. **P2 — canvas font scales for Large/X-Large were 1.25/1.50** vs
+   DOM ratios 1.23/1.54 (16px/13px, 20px/13px). Aligned; parity test
+   now ±1%.
+9. **P2 — keyboard speed changes didn't persist** or refresh the
+   estimate. Fixed. **Download filenames** now strip `\ / : * ? " < > |`
+   (a file named `a/b.js` previously produced an illegal name).
+10. **Polish** — social unfurl (Open Graph/Twitter) meta added;
+    highlight.js moved out of `<head>` (was blocking first paint);
+    proper maskable 512 icon (`icon-maskable-512.png`, generated);
+    SW console logs removed, cache bumped to `codetype-v2.3.3`;
+    stale comments corrected.
+
+### New feature shipped this round: PNG frame export
+
+All comparable tools lead with still-image export — Carbon/ray.so/
+CodeSnap are PNG/SVG machines [1](https://www.screensnap.pro/blog/best-code-to-image-tools),
+and video tools add GIF/MP4 [1](https://www.screensnap.pro/blog/best-code-to-image-tools).
+CodeType now has **🖼️ PNG Frame** in the download overlay
+(`Recorder.capturePNG()`): saves the finished frame at full recording
+resolution — instantly usable as a video thumbnail, README hero, or
+social post, no screen-capture middleman.
+
+### What the market does that we don't (research)
+
+- **Video competitors** Snappify and HackReels animate typing *and*
+  diffs between steps; Snappify adds multi-window slides, annotations,
+  embeds, and (paid) 60 fps [4](https://snappify.com/docs/slides/animations/code-editor)
+  [5](https://www.navgood.com/en/tool-details/snappify-10c36). Free tiers
+  watermark exports [1](https://www.screensnap.pro/blog/best-code-to-image-tools).
+  Screenshot Studio exports GIF/WebM/MP4 free [2](https://www.screenshot-studio.com/guides/best-code-to-image-tools).
+  → Our edge: free, no account, no watermark, typing *sound*, accurate
+  speed. GIF export and a "focus current line / dim the rest" mode are
+  the two highest-value gaps.
+- **Stills table stakes** we now mostly meet: themes/languages
+  (Carbon: 29 themes, 77 languages [1](https://www.screensnap.pro/blog/best-code-to-image-tools)),
+  custom theme creator, copy-image-to-clipboard, transparent
+  backgrounds (Screenshot Studio/CodeSnap [2](https://www.screenshot-studio.com/guides/best-code-to-image-tools)
+  [3](https://codeshotapp.com/posts/carbon-now-sh-alternatives-2026/)),
+  window-chrome styles (none/color/gray/outline [1](https://www.screensnap.pro/blog/best-code-to-image-tools)),
+  line-number toggle, shareable URL state (already had
+  [2](https://www.screenshot-studio.com/guides/best-code-to-image-tools)),
+  padding control.
+- **Differentiation ideas from rivals**: Chalk.ist's diff mode [3](https://codeshotapp.com/posts/carbon-now-sh-alternatives-2026/),
+  CodeImage's snippet library, ray.so's deliberate minimalism [3](https://codeshotapp.com/posts/carbon-now-sh-alternatives-2026/).
+
+### Recommended roadmap (impact ÷ effort)
+
+**Next (small, high value)**
+1. **GIF export** — sample the canvas at ~12–15 fps through a small
+   encoder; the #1 share format for GitHub/X that we lack. (M effort)
+2. **Focus mode**: dim all but the current ±2 lines (Snappify's
+   signature look) — a translucent overlay pass in `drawCode`. (S)
+3. **Countdown (3-2-1)** before recording starts; **60 fps** option
+   on desktop. (S each)
+4. **Sample-code presets** per language (one click from empty state)
+   + a **shortcuts help popover (`?`)** — our shortcuts are currently
+   undiscoverable. (S)
+5. **Line-numbers toggle** and **window-dots toggle** in the recorder
+   (both trivial draw-time flags). (S)
+
+**Later (bigger bets)**
+6. Custom font choice (2–3 mono families), transparent-background
+   WebM, copy-PNG-to-clipboard, PWA screenshots for richer installs.
+7. Multi-step animations (type → pause → edit/diff) — the Snappify
+   model; turns the tool from "typewriter" into "storyteller". (L)
+8. Engineering: commit the node test harness (parser/emoji/tabs,
+   theme parity, id cross-check, speed accuracy) + CI; collapse the
+   duplicated desktop/mobile bindings into one data-driven table
+   (~480 → ~150 lines); generate `themes.css` from `themes.js` (or
+   vice versa) to kill the duplication risk — currently in sync,
+   verified by test, but only by discipline.
+
+### Known limitations (accepted, documented)
+
+- Recording while the tab is backgrounded: `requestAnimationFrame`
+  pauses, so frames freeze (browser platform limit; audio continues).
+- Wide emoji in the *recording* render as fallback-font glyphs wider
+  than one cell and may touch the next character (DOM preview is fine).
+- DOM preview wraps by width; the recording wraps by character grid —
+  identical for monospace text, approximate only for exotic glyphs.
+- "Fullscreen" is a CSS mode, not the Fullscreen API (by design: the
+  recording canvas is what matters, and true fullscreen would hide
+  the Record button behind permission prompts on some browsers).
+
+### Verification this round
+
+- 16/16 audit tests pass (emoji code points, tab expansion, CRLF,
+  entities, empty/null, 5000-char line, theme parity, 124-element id
+  cross-check, font parity ±1%, manifest/maskable).
+- Recorder stub suite still passes (9:16→19.5:9, scales, chrome).
+- Speed spot-check 200 cps + 300 ms newline: 0.8% off expected.
+- All JS incl. service worker: `node --check` clean; manifest valid JSON.
+- Payload: ~70 KB gzip self-hosted JS/CSS/HTML (+ CDN fonts/hljs, SW-cached).

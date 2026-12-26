@@ -188,7 +188,13 @@ const Toast = (function() {
                 </div>
             `;
       
+      overlay.setAttribute('role', 'alertdialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', title);
       document.body.appendChild(overlay);
+      // Move keyboard focus into the dialog (Cancel = safe default).
+      const noBtn = overlay.querySelector('#confirmNo');
+      if (noBtn) noBtn.focus();
 
       const close = (val) => {
         document.removeEventListener('keydown', onKey, true);

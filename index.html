@@ -7,6 +7,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>CodeType Studio</title>
     <meta name="description" content="Transform your code into beautiful typing animations — record and share as MP4 or WebM video">
+    <!-- Social-share unfurls (no absolute og:image: relative resolves
+         against the page URL on most platforms; swap for the deployed
+         origin if cards ever show blank) -->
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="CodeType Studio — Typing Animation Recorder">
+    <meta property="og:description" content="Paste code, watch it type itself in a VS Code-style editor, and export MP4/WebM video with typing sound. Free, private, no sign-up.">
+    <meta property="og:image" content="icon-512.png">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="CodeType Studio — Typing Animation Recorder">
+    <meta name="twitter:description" content="Paste code, watch it type itself, export video with sound. Free and private.">
+    <meta name="twitter:image" content="icon-512.png">
     
     <!-- PWA -->
     <link rel="manifest" href="manifest.json">
@@ -21,7 +32,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/tokyo-night-dark.min.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <!-- highlight.js is loaded at the end of <body> with the other
+         scripts: a sync script in <head> blocked first paint on
+         every visit even though nothing in the head needs it. -->
 
     <link rel="stylesheet" href="css/style.css">
     <link rel="stylesheet" href="css/themes.css">
@@ -832,7 +845,7 @@ console.log(result);</textarea>
 <!-- ========================================
      DOWNLOAD OVERLAY
      ======================================== -->
-<div class="download-overlay" id="downloadOverlay">
+<div class="download-overlay" id="downloadOverlay" role="dialog" aria-modal="true" aria-label="Recording complete">
     <div class="download-card">
         <div class="download-header">
             <span class="download-icon">🎬</span>
@@ -870,6 +883,10 @@ console.log(result);</textarea>
                 <span class="btn-icon">⬇</span>
                 <span>Download Video</span>
             </button>
+            <button class="btn btn-share" id="btnPng">
+                <span class="btn-icon">🖼️</span>
+                <span>PNG Frame</span>
+            </button>
             <button class="btn btn-share" id="btnCopyLink">
                 <span class="btn-icon">🔗</span>
                 <span>Copy Link</span>
@@ -887,6 +904,7 @@ console.log(result);</textarea>
     style="display:none;">
 
 <!-- Scripts -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="js/themes.js"></script>
 <script src="js/toast.js"></script>
 <script src="js/highlight-parser.js"></script>

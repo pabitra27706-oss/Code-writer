@@ -8,7 +8,7 @@
 // asset. The fetch handler below is cache-first for same-origin files,
 // so without a bump returning users keep running the old JS/CSS
 // indefinitely (this version sat at v2.1.3 across multiple changes).
-const CACHE_VERSION = 'codetype-v2.3.2';
+const CACHE_VERSION = 'codetype-v2.3.3';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -42,11 +42,9 @@ const EXTERNAL_RESOURCES = [
 // INSTALL — cache static assets
 // ============================================================
 self.addEventListener('install', (event) => {
-  console.log('[SW] Installing service worker...');
   
   event.waitUntil(
     caches.open(STATIC_CACHE).then((cache) => {
-      console.log('[SW] Caching static assets');
       return cache.addAll(STATIC_ASSETS);
     }).then(() => {
       // Force activate immediately
@@ -61,14 +59,12 @@ self.addEventListener('install', (event) => {
 // ACTIVATE — cleanup old caches
 // ============================================================
 self.addEventListener('activate', (event) => {
-  console.log('[SW] Activating service worker...');
   
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
           if (cacheName !== STATIC_CACHE && cacheName !== RUNTIME_CACHE) {
-            console.log('[SW] Deleting old cache:', cacheName);
             return caches.delete(cacheName);
           }
         })
@@ -133,7 +129,6 @@ self.addEventListener('fetch', (event) => {
 async function cacheFirst(request, cacheName) {
   const cached = await caches.match(request);
   if (cached) {
-    console.log('[SW] Serving from cache:', request.url);
     return cached;
   }
   
@@ -162,7 +157,6 @@ async function networkFirst(request, cacheName) {
   } catch (err) {
     const cached = await caches.match(request);
     if (cached) {
-      console.log('[SW] Network failed, serving from cache:', request.url);
       return cached;
     }
     return new Response('Offline', { status: 503 });
